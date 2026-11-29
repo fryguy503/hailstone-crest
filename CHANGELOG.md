@@ -1,5 +1,9 @@
 # Changes
 
+## 0.3.0
+
+- First stable release of native Crest for Windows x64, Linux x64, and Apple Silicon macOS.
+
 ## 0.3.0-preview.11
 
 - Show Crest's optional TLO dependencies in Hailstone Server Management for combat visibility, group resource tracking, and aura icons and timers.
