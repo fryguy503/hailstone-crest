@@ -1,11 +1,13 @@
 hailstone-addon 1
 name crest
 kind plugin
-version 0.3.0-preview.10
+version 0.3.0-preview.11
 min_client 0.7.1-beta
 author Fryguy
 description Configurable native world nameplates for Hailstone with themes, profiles and optional server indicators.
 caps read,commands,ui,extend,packets
-package linux-x64 207839 38fa31781c58b1446fb37d40c4de9da8ee2e49aa958a4a0f8eecafa4d26c9ca6 crest-0.3.0-preview.10-linux-x64.zip
-package macos-arm64 147491 e805fb4c0d257fb341d6a5b69e51df238d91753e8ea0710959456b60b9a2e83f crest-0.3.0-preview.10-macos-arm64.zip
-package windows-x64 361838 2d55c0df11f9c44c096bb6cba2e15a651d47138509fb045f9497bf1884d007d3 crest-0.3.0-preview.10-windows-x64.zip
+required_tlos none
+suggested_tlos Me,Group,Spawn,Spell
+package linux-x64 207839 38fa31781c58b1446fb37d40c4de9da8ee2e49aa958a4a0f8eecafa4d26c9ca6 crest-0.3.0-preview.11-linux-x64.zip
+package macos-arm64 147491 e805fb4c0d257fb341d6a5b69e51df238d91753e8ea0710959456b60b9a2e83f crest-0.3.0-preview.11-macos-arm64.zip
+package windows-x64 361838 2d55c0df11f9c44c096bb6cba2e15a651d47138509fb045f9497bf1884d007d3 crest-0.3.0-preview.11-windows-x64.zip

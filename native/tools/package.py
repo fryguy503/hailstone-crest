@@ -13,9 +13,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = 'crest'
-VERSION = '0.3.0-preview.10'
+VERSION = '0.3.0-preview.11'
 MIN_CLIENT = '0.7.1-beta'
 CAPS = 'read,commands,ui,extend,packets'
+REQUIRED_TLOS = 'none'
+SUGGESTED_TLOS = 'Me,Group,Spawn,Spell'
 AUTHOR = 'Fryguy'
 DESCRIPTION = 'Configurable native world nameplates for Hailstone with themes, profiles and optional server indicators.'
 MANIFEST = 'hailstone-addon.txt'
@@ -75,6 +77,7 @@ def verify_packages(out, payloads):
     fields = {
         'hailstone-addon 1', f'name {NAME}', 'kind plugin', f'version {VERSION}',
         f'min_client {MIN_CLIENT}', f'author {AUTHOR}', f'description {DESCRIPTION}', f'caps {CAPS}',
+        f'required_tlos {REQUIRED_TLOS}', f'suggested_tlos {SUGGESTED_TLOS}',
     }
     digests = {}
     for platform, expected in payloads.items():
@@ -132,6 +135,7 @@ def package(client_source, builds, out):
         assets = staging / 'assets'
         command = [sys.executable, str(packager), '--name', NAME, '--kind', 'plugin', '--version', VERSION,
                    '--min-client', MIN_CLIENT, '--caps', CAPS, '--author', AUTHOR, '--description', DESCRIPTION,
+                   '--required-tlos', REQUIRED_TLOS, '--suggested-tlos', SUGGESTED_TLOS,
                    '--out', str(assets)]
         for platform, payload in payloads.items():
             source = staging / platform

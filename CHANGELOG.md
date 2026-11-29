@@ -1,5 +1,9 @@
 # Changes
 
+## 0.3.0-preview.11
+
+- Show Crest's optional TLO dependencies in Hailstone Server Management for combat visibility, group resource tracking, and aura icons and timers.
+
 ## 0.3.0-preview.10
 
 - Refresh overhead level labels when the server announces a new level, including for nearby players who stay in the zone. On clients with stale spawn levels, this uses Crest's existing packet permission.
