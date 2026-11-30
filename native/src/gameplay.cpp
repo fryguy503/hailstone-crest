@@ -13,6 +13,9 @@ namespace crest {
 namespace {
 
 constexpr std::uint32_t max_slots = 64;
+constexpr std::size_t group_batch_slots = 6;
+constexpr char group_batch[] = "${Group.GroupSize}|${Group.Member[0].Spawn.ID}|${Group.Member[1].Spawn.ID}|"
+    "${Group.Member[2].Spawn.ID}|${Group.Member[3].Spawn.ID}|${Group.Member[4].Spawn.ID}|${Group.Member[5].Spawn.ID}";
 constexpr auto no_spell = 0xffffffffu;
 
 struct BuffRecord {
@@ -61,6 +64,32 @@ std::uint32_t xtarget_id(const PluginHostApi* api, std::uint32_t index) {
     slot.size = sizeof(slot);
     if (!HAILSTONE_HOST_HAS(api, get_xtarget) || !api->get_xtarget(api->host, index, &slot)) return 0;
     return slot.spawn_id;
+}
+
+std::optional<std::span<const std::uint32_t>> read_group_batch(
+    const PluginHostApi* api, std::array<std::uint32_t, group_batch_slots>& ids)
+{
+    char buffer[128];
+    auto answer = macro(api, group_batch, buffer);
+    const auto separator = answer.find('|');
+    const auto count = number(answer.substr(0, separator));
+    if (separator == std::string_view::npos || !count || *count > ids.size()) return {};
+    answer.remove_prefix(separator + 1);
+    for (std::size_t index = 0; index < *count; ++index) {
+        const auto end = answer.find('|');
+        const auto field = answer.substr(0, end);
+        const auto id = number(field);
+        if ((!id && field != "NULL") || (end == std::string_view::npos && index + 1 < *count)) return {};
+        ids[index] = id.value_or(0);
+        if (end != std::string_view::npos) answer.remove_prefix(end + 1);
+    }
+    return std::span<const std::uint32_t>(ids).first(*count);
+}
+
+bool read_xtargets_bulk(const PluginHostApi* api, std::span<HS_BulkXTargetData> slots) {
+    if (slots.empty() || !HAILSTONE_HOST_HAS(api, get_xtarget_data_bulk)) return false;
+    const auto bytes = static_cast<std::int32_t>(slots.size_bytes());
+    return api->get_xtarget_data_bulk(api->host, reinterpret_cast<unsigned char*>(slots.data()), bytes) == bytes;
 }
 
 bool read_spell(const PluginHostApi* api, std::uint32_t id, HailstoneSpell& spell) {
@@ -242,7 +271,7 @@ void Gameplay::refresh(const PluginHostApi* api, const Settings& settings, std::
         resources_.reset();
         resources_at_.reset();
     } else if (due(resources_at_, now_ms, 250)) {
-        refresh_scope(api, sample);
+        if (!resources_.empty()) refresh_scope(api, sample);
         resources_at_ = now_ms;
     }
     if (!settings.boolean("show_auras")) {
@@ -260,21 +289,37 @@ ResourceActor Gameplay::refresh_scope(const PluginHostApi* api, const HailstoneP
     ResourceActor incoming{};
     const auto add = [&](std::uint32_t id) {
         if (id == 0 || id == sample.spawn_id) return;
+        // Only the incoming observation and previously recorded readings need fresh actor identities.
+        if (id != incoming_id && !resources_.contains(id)) return;
+        const auto validated = std::span(tracked).first(count);
+        if (std::ranges::find(validated, id, &ResourceActor::id) != validated.end()) return;
         const auto actor = living_actor(api, id);
         if (!actor.incarnation) return;
         tracked[count++] = actor;
         if (id == incoming_id) incoming = actor;
     };
     if (sample.in_group) {
-        char result[32];
-        const auto slots = std::min(max_slots, number(macro(api, "${Group.GroupSize}", result)).value_or(0));
-        for (std::uint32_t index = 0; index < slots; ++index) {
-            char expression[64];
-            std::snprintf(expression, sizeof(expression), "${Group.Member[%u].Spawn.ID}", index);
-            add(number(macro(api, expression, result)).value_or(0));
+        std::array<std::uint32_t, group_batch_slots> ids{};
+        if (const auto members = read_group_batch(api, ids)) {
+            for (const auto id : *members) add(id);
+        } else {
+            char result[32];
+            const auto slots = std::min(max_slots, number(macro(api, "${Group.GroupSize}", result)).value_or(0));
+            for (std::uint32_t index = 0; index < slots; ++index) {
+                char expression[64];
+                std::snprintf(expression, sizeof(expression), "${Group.Member[%u].Spawn.ID}", index);
+                add(number(macro(api, expression, result)).value_or(0));
+            }
         }
     }
-    for (std::uint32_t index = 0; index < std::min(max_slots, sample.xtarget_slots); ++index) add(xtarget_id(api, index));
+    std::array<HS_BulkXTargetData, max_slots> bulk;
+    const auto slots = std::min(max_slots, sample.xtarget_slots);
+    const auto active_bulk = std::span(bulk).first(slots);
+    if (read_xtargets_bulk(api, active_bulk)) {
+        for (const auto& slot : active_bulk) add(static_cast<std::uint32_t>(slot.id));
+    } else {
+        for (std::uint32_t index = 0; index < slots; ++index) add(xtarget_id(api, index));
+    }
     resources_.prune(std::span(tracked).first(count));
     return incoming;
 }

@@ -133,7 +133,7 @@ void name_level_and_visibility()
     const auto class_name = label(plate, "Warrior", 0xf2f5fa);
     check(name && level && health && class_name && name->y < health->y && level->y > health->y && class_name->y < health->y,
           "con colors name and level independently, and level can sit under the bar");
-    // Move assignment is used by the plugin while collecting its pending frame.
+    // An owning drawing keeps its borrowed text pointers valid when moved.
     crest::PreparedPlate moved;
     moved = std::move(plate);
     check(label(moved, "Lv 39", con_blue), "text pointers survive moving the drawing");
@@ -252,6 +252,77 @@ void player_guild_layout_and_concealment()
     check(!label(hidden, "<Ice Guard>", 0xf2f5fa), "hiding names also hides the guild tag");
 }
 
+void shared_frame_drawings()
+{
+    Fixture f;
+    const auto original = f.draw();
+    const auto original_measure = f.metrics.measure;
+    unsigned measurements = 0;
+    f.metrics.measure = [&](std::string_view text, float size, std::int32_t font) {
+        ++measurements;
+        if (text == "Broken caption") return std::optional<HailstoneNameplateTextMetrics>{};
+        return original_measure(text, size, font);
+    };
+
+    crest::FrameDrawing drawing;
+    const auto prepare = [&] {
+        return f.renderer.prepare_visible(f.frame, f.actor, f.settings, f.observation, f.metrics, drawing);
+    };
+    drawing.begin();
+    const auto first = prepare();
+    const auto first_measurements = measurements;
+    const auto second = prepare();
+    check(first && second && measurements - first_measurements < first_measurements,
+          "matching plates share host measurements while keeping their own command ranges");
+    drawing.discard(*second); // Simulate a frame budget rejection.
+    const auto text_size = drawing.text.size();
+    const auto command_count = drawing.commands.size();
+    f.observation.secondary_caption = "Broken caption";
+    check(!prepare() && drawing.text.size() == text_size && drawing.commands.size() == command_count,
+          "failed geometry rolls back its commands and text without modifying earlier plates");
+
+    f.observation.secondary_caption = "Secondary caption";
+    const auto last = prepare();
+    check(last && last->first_command == command_count && last->first_text == text_size,
+          "the next plate begins immediately after the retained plate");
+    drawing.bind_text();
+    const auto commands = std::span(drawing.commands).first(first->command_count);
+    check(commands.size() == original.commands.size() && first->vertex_cost == original.vertex_cost &&
+          first->bounds.x == original.bounds.x && first->bounds.y == original.bounds.y &&
+          first->bounds.width == original.bounds.width && first->bounds.height == original.bounds.height,
+          "appending later plates preserves command counts, costs and clickable bounds of the first");
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        const auto& a = commands[i];
+        const auto& b = original.commands[i];
+        check(a.kind == b.kind && a.color == b.color && a.text.bytes == b.text.bytes,
+              "command order, color and text length are retained");
+        if (a.text.bytes) check(std::string_view(a.text.data, a.text.bytes) == std::string_view(b.text.data, b.text.bytes),
+                                "text remains valid after shared buffer growth and rollback");
+    }
+    const auto after = measurements;
+    drawing.begin();
+    f.observation.secondary_caption = {};
+    check(prepare() && measurements > after, "a new canvas lease remeasures text with the current font");
+}
+
+void compiled_literal_rules()
+{
+    Fixture f;
+    f.actor.flags &= ~HAILSTONE_NAMEPLATE_NPC;
+    f.actor.flags |= HAILSTONE_NAMEPLATE_GROUP;
+    f.actor.spawn_name = borrowed("Ryt.Hal12");
+    f.actor.caption = borrowed("Ryt.Hal");
+    const auto config = std::string("CREST1\nrule|") + crest::hex_encode("rYt.HAl") + "|1|player|1|1|123|1\n";
+    const auto settings = crest::Settings::import(config);
+    check(settings && settings->export_text().find(crest::hex_encode("rYt.HAl")) != std::string::npos,
+          "compiled rule needles preserve original spelling in exports");
+    f.settings = *settings;
+    const auto hidden = f.renderer.prepare(f.frame, f.actor, f.settings, f.observation, f.metrics);
+    check(hidden && hidden->hide, "ordered player rule applies to group actors and folds ASCII case");
+    f.actor.spawn_name = borrowed("RytXHal12");
+    check(!f.draw().hide, "punctuation in a rule remains literal");
+}
+
 } // namespace
 
 int main()
@@ -261,4 +332,6 @@ int main()
     blank_npc_names();
     textures_and_badges();
     player_guild_layout_and_concealment();
+    shared_frame_drawings();
+    compiled_literal_rules();
 }

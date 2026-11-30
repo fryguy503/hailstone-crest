@@ -1,5 +1,12 @@
 # Changes
 
+## 0.3.1
+
+- Reduce idle Lua allocations and reuse work in the settings and personal resource windows.
+- Reuse native nameplate rendering storage and text measurements during caption and bar layout.
+- Compile literal name rules when loading settings and reduce repeated resource roster queries while
+  preserving current group, extended-target, and actor identity checks.
+
 ## 0.3.0
 
 - First stable release of native Crest for Windows x64, Linux x64, and Apple Silicon macOS.

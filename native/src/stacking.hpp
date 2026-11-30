@@ -5,6 +5,7 @@
 #include <functional>
 #include <limits>
 #include <span>
+#include <vector>
 
 namespace crest {
 
@@ -28,6 +29,19 @@ struct StackPlate {
     double max_offset = 96;
     double offset_y = 0;
     bool hidden = false;
+};
+
+class StackWorkspace {
+public:
+    void place(std::span<StackPlate>, StackBounds, const std::function<bool()>& exhausted = {});
+
+private:
+    struct Interval { double low, high; };
+    std::vector<std::size_t> order_;
+    std::vector<StackBounds> blockers_;
+    std::vector<Interval> intervals_;
+
+    double placed_top(const StackBounds&, double gap);
 };
 
 // Preserve input order. Targets and opt-out plates stay at their anchors.

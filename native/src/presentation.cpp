@@ -92,24 +92,18 @@ void strip_stock_concealment(std::string& caption, const std::string& name)
     }
 }
 
-std::string lowercase(std::string name)
-{
-    for (auto& c : name) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-    }
-    return name;
-}
-
 const Rule* match_rule(const Settings& settings, std::string_view kind, const std::string& name)
 {
     if (settings.rules().empty()) return nullptr;
-    const auto folded = lowercase(name);
+    // clean_name() already limits names to 128 bytes.
+    std::array<char, 128> buffer;
+    std::transform(name.begin(), name.end(), buffer.begin(), lowercase_ascii);
+    const std::string_view folded(buffer.data(), name.size());
     for (const auto& rule : settings.rules()) {
         if (!rule.enabled) continue;
         if (rule.kind != "any" && rule.kind != kind &&
             !(rule.kind == "player" && (kind == "group" || kind == "self"))) continue;
-        const auto needle = lowercase(rule.name);
-        const bool match = rule.exact ? folded == needle : folded.find(needle) != std::string::npos;
+        const bool match = rule.exact ? folded == rule.folded_name : folded.find(rule.folded_name) != folded.npos;
         if (match) return &rule;
     }
     return nullptr;
@@ -144,23 +138,22 @@ void add_joined(std::string& result, std::string_view piece)
 
 void add_badge(detail::PlateStyle& plate, const PlateBadge& badge)
 {
-    if (plate.badges.size() >= 8) return;
-    plate.badges.push_back({badge.icon, detail::clean_text(badge.label, 48), badge.color & 0xffffff,
-                            badge.spell_icon, badge.text_only});
+    if (plate.badge_count >= plate.badges.size()) return;
+    plate.badges[plate.badge_count++] = {badge.icon, detail::clean_text(badge.label, 48), badge.color & 0xffffff,
+                                        badge.spell_icon, badge.text_only};
 }
 
 } // namespace
 
 namespace detail {
 
-std::vector<std::size_t> utf8_offsets(std::string_view input)
+void utf8_offsets(std::string_view input, std::vector<std::size_t>& offsets)
 {
-    std::vector<std::size_t> offsets;
+    offsets.clear();
     for (std::size_t at = 0; at < input.size(); ++at) {
         if ((static_cast<unsigned char>(input[at]) & 0xc0) != 0x80) offsets.push_back(at);
     }
     offsets.push_back(input.size());
-    return offsets;
 }
 
 std::string clean_text(std::string_view input, std::size_t limit)
@@ -193,9 +186,9 @@ std::string clean_text(std::string_view input, std::size_t limit)
     return result;
 }
 
-PreparedPlate hidden_plate()
+PlateModel hidden_plate()
 {
-    PreparedPlate out;
+    PlateModel out;
     out.hide = true;
     out.stack = false;
     out.clickable = false;
@@ -204,8 +197,8 @@ PreparedPlate hidden_plate()
 
 } // namespace detail
 
-HailstoneNameplateModel PreparedPlate::view(std::uint64_t frame, std::uint32_t index,
-                                           float stack_offset_y, bool stack_hidden) const
+HailstoneNameplateModel PlateModel::view(std::span<const HailstoneNameplateCommand> commands, std::uint64_t frame,
+                                        std::uint32_t index, float stack_offset_y, bool stack_hidden) const
 {
     HailstoneNameplateModel model{};
     model.size = sizeof(model);
@@ -223,6 +216,32 @@ HailstoneNameplateModel PreparedPlate::view(std::uint64_t frame, std::uint32_t i
     model.bounds = bounds;
     model.offset_y = stack_offset_y;
     return model;
+}
+
+void FrameDrawing::begin()
+{
+    commands.clear();
+    text.clear();
+    if (++frame == 0) {
+        for (auto& entry : measurements) entry.frame = 0;
+        frame = 1;
+    }
+}
+
+void FrameDrawing::discard(const PlateModel& model)
+{
+    commands.resize(model.first_command);
+    text.resize(model.first_text);
+}
+
+void FrameDrawing::bind_text()
+{
+    std::size_t offset = 0;
+    for (auto& command : commands) {
+        if (command.kind != HAILSTONE_NAMEPLATE_TEXT) continue;
+        command.text.data = text.data() + offset;
+        offset += command.text.bytes;
+    }
 }
 
 void PresentationEngine::reset()
@@ -264,11 +283,45 @@ std::optional<PreparedPlate> PresentationEngine::prepare(const HailstoneNameplat
     const CanvasMetrics& metrics)
 {
     if (!settings.boolean("enabled")) return std::nullopt;
-    const auto now = std::isfinite(frame.now_ms) ? frame.now_ms : 0.0;
+    begin_frame(frame.now_ms);
+    FrameDrawing drawing;
+    drawing.begin();
+    const auto model = visible(actor, settings, extra.combat) ?
+        prepare_visible(frame, actor, settings, extra, metrics, drawing) : detail::hidden_plate();
+    if (!model) return std::nullopt;
+    drawing.bind_text();
+    PreparedPlate result;
+    static_cast<PlateModel&>(result) = *model;
+    result.commands = std::move(drawing.commands);
+    result.text_storage = std::move(drawing.text);
+    return result;
+}
+
+void PresentationEngine::begin_frame(double now)
+{
+    if (!std::isfinite(now)) now = 0.0;
     if (now < last_prune_ || now - last_prune_ >= 2000) {
         std::erase_if(actors_, [now](const auto& pair) { return now < pair.second.seen || now - pair.second.seen > 5000; });
         last_prune_ = now;
     }
+}
+
+bool PresentationEngine::visible(const HailstoneNameplateCandidate& actor, const Settings& settings, bool combat) const
+{
+    const auto kind = category(actor);
+    const auto hp = observed_percent(actor, HAILSTONE_NAMEPLATE_HP_KNOWN, actor.hp_percent);
+    const auto distance = std::isfinite(actor.distance) ? actor.distance : 0.0;
+    const auto target = has(actor, HAILSTONE_NAMEPLATE_TARGET);
+    return settings.boolean(kind.visibility_key) && distance <= settings.number("max_distance") &&
+           (target || !settings.boolean("target_only")) && (combat || !settings.boolean("combat_only")) &&
+           (target || !settings.boolean("injured_only") || !hp || *hp < 100);
+}
+
+std::optional<PlateModel> PresentationEngine::prepare_visible(const HailstoneNameplateFrame& frame,
+    const HailstoneNameplateCandidate& actor, const Settings& settings, const PlateObservations& extra,
+    const CanvasMetrics& metrics, FrameDrawing& drawing)
+{
+    const auto now = std::isfinite(frame.now_ms) ? frame.now_ms : 0.0;
     const auto kind = category(actor);
     const auto hp = observed_percent(actor, HAILSTONE_NAMEPLATE_HP_KNOWN, actor.hp_percent);
     const auto target = has(actor, HAILSTONE_NAMEPLATE_TARGET);
@@ -278,10 +331,6 @@ std::optional<PreparedPlate> PresentationEngine::prepare(const HailstoneNameplat
     const auto player = !corpse && !npc;
     const auto distance = std::isfinite(actor.distance) ? actor.distance : 0.0;
     const auto max_distance = settings.number("max_distance");
-    if (!settings.boolean(kind.visibility_key) || distance > max_distance ||
-        (settings.boolean("target_only") && !target) || (settings.boolean("combat_only") && !extra.combat) ||
-        (settings.boolean("injured_only") && !target && hp && *hp >= 100)) return detail::hidden_plate();
-
     const auto name = clean_name(borrowed(actor.spawn_name));
     const auto* rule = match_rule(settings, kind.name, name);
     if (rule && rule->hide) return detail::hidden_plate();
@@ -326,7 +375,8 @@ std::optional<PreparedPlate> PresentationEngine::prepare(const HailstoneNameplat
 
     if (player && has(actor, HAILSTONE_NAMEPLATE_CONCEALED)) strip_stock_concealment(plate.name, name);
     if (plate.name.size() > settings.number("max_name")) {
-        const auto offsets = detail::utf8_offsets(plate.name);
+        auto& offsets = drawing.clipping_offsets;
+        detail::utf8_offsets(plate.name, offsets);
         const auto maximum = static_cast<std::size_t>(settings.number("max_name"));
         if (maximum + 1 < offsets.size()) {
             plate.name.resize(offsets[maximum]);
@@ -461,7 +511,7 @@ std::optional<PreparedPlate> PresentationEngine::prepare(const HailstoneNameplat
         }
     }
     for (const auto& badge : extra.server_indicators) {
-        if (plate.badges.size() >= 8) break;
+        if (plate.badge_count >= plate.badges.size()) break;
         auto key = "server_indicators_marks";
         if (badge.icon == "eye") key = "server_indicators_awareness";
         else if (badge.icon == "peace" || badge.icon == "sleep") key = "server_indicators_status";
@@ -482,7 +532,7 @@ std::optional<PreparedPlate> PresentationEngine::prepare(const HailstoneNameplat
         const auto take = std::min(extra.auras.size(), static_cast<std::size_t>(settings.number("max_auras")));
         for (const auto& badge : extra.auras.first(take)) add_badge(plate, badge);
     }
-    return detail::render(plate, frame, actor, metrics);
+    return detail::render(plate, frame, actor, metrics, drawing);
 }
 
 } // namespace crest

@@ -22,7 +22,9 @@ struct Fixture {
     PluginHostApi api{};
     HailstonePlayer player{};
     std::array<HailstoneSpawn, 5> spawns{};
-    std::uint32_t xtarget = 3;
+    std::uint32_t xtarget = 3, group_member = 2;
+    bool batch = false, malformed_batch = false, truncated_xtargets = false;
+    unsigned parse_reads = 0, bulk_reads = 0, xtarget_reads = 0, spawn_reads = 0;
 
     Fixture() {
         player.size = sizeof(player);
@@ -60,14 +62,18 @@ struct Fixture {
             return 1;
         };
         api.get_spawn = [](void* context, std::uint32_t id, HailstoneSpawn* out) {
-            const auto& actors = static_cast<Fixture*>(context)->spawns;
+            auto& fixture = *static_cast<Fixture*>(context);
+            ++fixture.spawn_reads;
+            const auto& actors = fixture.spawns;
             if (id == 0 || id >= actors.size()) return 0;
             *out = actors[id];
             return 1;
         };
         api.get_xtarget = [](void* context, std::uint32_t index, HailstoneXTarget* out) {
+            auto& fixture = *static_cast<Fixture*>(context);
+            ++fixture.xtarget_reads;
             if (index != 0) return 0;
-            out->spawn_id = static_cast<Fixture*>(context)->xtarget;
+            out->spawn_id = fixture.xtarget;
             return 1;
         };
         api.get_spell = [](void*, std::uint32_t id, HailstoneSpell* out) {
@@ -95,13 +101,18 @@ struct Fixture {
             std::memcpy(out + sizeof(header), buffs.data(), sizeof(buffs));
             return size;
         };
-        api.parse = [](void*, const char* expression, char* out, std::size_t capacity) {
+        api.parse = [](void* context, const char* expression, char* out, std::size_t capacity) {
+            auto& fixture = *static_cast<Fixture*>(context);
+            ++fixture.parse_reads;
             const auto expr = std::string_view(expression);
             std::string_view result = "NULL";
             if (expr == "${Me.CombatState}|${Me.Combat}") result = "ACTIVE|TRUE";
             if (expr == "${Group.GroupSize}") result = "2";
             if (expr == "${Group.Member[0].Spawn.ID}") result = "1";
-            if (expr == "${Group.Member[1].Spawn.ID}") result = "2";
+            if (expr == "${Group.Member[1].Spawn.ID}") result = fixture.group_member == 2 ? "2" : "4";
+            if (fixture.batch && expr.starts_with("${Group.GroupSize}|"))
+                result = fixture.malformed_batch ? "2||" : fixture.group_member == 2 ?
+                    "2|1|2|NULL|NULL|NULL|NULL" : "2|1|4|NULL|NULL|NULL|NULL";
             if (expr == "${Spell[102].SpellIcon}|${Spawn[1].BuffDuration[2].TotalSeconds}") result = "112|24";
             if (expr == "${Spell[103].SpellIcon}|${Spawn[3].BuffDuration[1].TotalSeconds}") result = "113|42";
             if (expr == "${Spell[101].SpellIcon}|${Spawn[3].BuffDuration[2].TotalSeconds}") result = "111|NULL";
@@ -177,11 +188,50 @@ void test_gameplay() {
     require(!game.actor(&fixture.api, fixture.plate(2), false).resources.mana_percent, "packet permission loss retained points");
 }
 
+void test_fresh_batched_scope() {
+    Fixture fixture;
+    fixture.batch = true;
+    fixture.api.get_xtarget_data_bulk = [](void* context, unsigned char* data, std::int32_t capacity) -> std::int32_t {
+        auto& state = *static_cast<Fixture*>(context);
+        ++state.bulk_reads;
+        if (state.truncated_xtargets || capacity != sizeof(HS_BulkXTargetData)) return 0;
+        HS_BulkXTargetData slot{};
+        slot.id = static_cast<std::int32_t>(state.xtarget);
+        std::memcpy(data, &slot, sizeof(slot));
+        return sizeof(slot);
+    };
+    crest::Gameplay game;
+    require(!game.receive_points(&fixture.api, mana, points(17, 4)), "unrelated resource update was accepted");
+    require(fixture.parse_reads == 1 && fixture.bulk_reads == 1 && fixture.xtarget_reads == 0 && fixture.spawn_reads == 0,
+            "an unobserved sender caused actor lookups or per-slot reads");
+
+    require(game.receive_points(&fixture.api, mana, points(0, 2)), "batched group update rejected");
+    require(fixture.spawn_reads == 1 && game.actor(&fixture.api, fixture.plate(2), false).resources.mana_percent == 0,
+            "recording a group observation read unrelated actors or lost known zero");
+    require(game.receive_points(&fixture.api, endurance, points(25, 3)), "batched extended-target update rejected");
+
+    fixture.xtarget = 0;
+    require(!game.receive_points(&fixture.api, mana, points(90, 4)), "unrelated resource update was accepted after a scope change");
+    require(!game.actor(&fixture.api, fixture.plate(3), false).resources.endurance_percent,
+            "a departed extended target's observation survived another packet");
+    fixture.group_member = 4;
+    require(!game.receive_points(&fixture.api, mana, points(30, 2)), "same-size group change left a member watched");
+    require(!game.actor(&fixture.api, fixture.plate(2), false).resources.mana_percent,
+            "a departed group member's observation survived a packet");
+
+    fixture.xtarget = 3;
+    fixture.truncated_xtargets = fixture.malformed_batch = true;
+    require(game.receive_points(&fixture.api, mana, points(42, 4)) &&
+            game.receive_points(&fixture.api, endurance, points(50, 3)) && fixture.xtarget_reads == 2,
+            "unavailable batch reads did not fall back to current membership");
+}
+
 } // namespace
 
 int main() {
     try {
         test_gameplay();
+        test_fresh_batched_scope();
         std::cout << "Crest gameplay tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

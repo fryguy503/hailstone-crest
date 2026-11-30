@@ -6,7 +6,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <optional>
 #include <span>
@@ -43,28 +42,67 @@ struct CanvasMetrics {
 
 // A present result claims its caption. A hidden result claims no geometry. An
 // absent result leaves the ordinary caption eligible to draw.
-struct PreparedPlate {
+struct PlateModel {
+    HailstoneNameplateBounds bounds{};
+    std::size_t first_command = 0, command_count = 0, first_text = 0;
+    std::size_t vertex_cost = 0;
+    bool hide = false, stack = true, clickable = true, through_walls = false;
+    float stack_gap = 4, max_stack = 96;
+
+    HailstoneNameplateModel view(std::span<const HailstoneNameplateCommand>, std::uint64_t frame,
+                                std::uint32_t index, float stack_offset_y = 0, bool stack_hidden = false) const;
+};
+
+struct PreparedPlate : PlateModel {
     PreparedPlate() = default;
     PreparedPlate(const PreparedPlate&) = delete;
     PreparedPlate& operator=(const PreparedPlate&) = delete;
     PreparedPlate(PreparedPlate&&) = default;
     PreparedPlate& operator=(PreparedPlate&&) = default;
 
-    HailstoneNameplateBounds bounds{};
     std::vector<HailstoneNameplateCommand> commands;
-    std::deque<std::string> text_storage;
-    std::size_t vertex_cost = 0;
-    bool hide = false, stack = true, clickable = true, through_walls = false;
-    float stack_gap = 4, max_stack = 96;
+    std::vector<char> text_storage;
 
     HailstoneNameplateModel view(std::uint64_t frame, std::uint32_t index, float stack_offset_y = 0,
-                                bool stack_hidden = false) const;
+                                bool stack_hidden = false) const
+    {
+        return PlateModel::view(commands, frame, index, stack_offset_y, stack_hidden);
+    }
+};
+
+struct FrameDrawing {
+    std::vector<HailstoneNameplateCommand> commands;
+    std::vector<char> text;
+    std::vector<std::size_t> clipping_offsets;
+    std::string fitted, candidate;
+
+    struct Measurement {
+        std::string text;
+        HailstoneNameplateTextMetrics bounds{};
+        float size = 0;
+        std::int32_t font = 0;
+        std::uint64_t frame = 0;
+    };
+    // Fonts and their textures are leased for one callback, so share metrics
+    // only while rendering this frame. Slots retain their string capacity.
+    std::array<Measurement, 256> measurements{};
+    std::uint64_t frame = 0;
+
+    void begin();
+    void discard(const PlateModel&);
+    void bind_text();
 };
 
 class PresentationEngine {
 public:
     std::optional<PreparedPlate> prepare(const HailstoneNameplateFrame&, const HailstoneNameplateCandidate&,
                                          const Settings&, const PlateObservations&, const CanvasMetrics&);
+    void begin_frame(double now);
+    bool visible(const HailstoneNameplateCandidate&, const Settings&, bool combat) const;
+    // Call after visible(). An empty result leaves the ordinary caption eligible to draw.
+    std::optional<PlateModel> prepare_visible(const HailstoneNameplateFrame&, const HailstoneNameplateCandidate&,
+                                             const Settings&, const PlateObservations&, const CanvasMetrics&,
+                                             FrameDrawing&);
     void reset();
     void remove(std::uint32_t spawn_id);
 

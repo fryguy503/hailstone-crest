@@ -7,6 +7,26 @@ local sections={
   {'combat','Combat & target'}, {'text','Text'}, {'bars','Health & resources'},
   {'casts','Cast bars'}, {'indicators','Indicators'}, {'auras','Auras'}, {'personal','Personal window'}, {'colors','Colors'},
 }
+local section_names, unit_sections, settings_by_section = {}, {}, {}
+for _, section in ipairs(sections) do section_names[section[1]] = section[2] end
+for _, unit in ipairs(C.units) do
+  local key = 'unit_'..unit[1]
+  unit_sections[unit[1]] = key
+  section_names[key] = unit[2]
+end
+for _, descriptor in ipairs(C.schema) do
+  local key = descriptor[1]
+  if not settings_by_section[key] then settings_by_section[key] = {} end
+  local entries = settings_by_section[key]
+  entries[#entries+1] = descriptor
+end
+local empty = {}
+local rule_kinds = {'any','npc','player','pet'}
+local function sample(ui,s,label,n,c)
+  ui.PushStyleColor(ui.Col.PlotHistogram,((c>>16)&255)/255,((c>>8)&255)/255,(c&255)/255,1)
+  ui.ProgressBar(n,math.min(380,s.width*2),math.max(14,s.height),label)
+  ui.PopStyleColor()
+end
 local function help(ui,text) if ui.IsItemHovered() then ui.SetTooltip(text) end end
 local function combo(ui,label,value,values)
   local changed=false
@@ -21,6 +41,29 @@ function M.new(ui,app)
   local self={open=false,preview=true,profile_name='',profile_text='',message='',rule_name='',rule_kind='any',rule_exact=false,search='',unit='npc'}
   local function setting_label(d)
     return app.labels and app.labels[d[2]] or d[3]
+  end
+  local search_index, previous_search, results
+  local function matching_settings(query)
+    if query == previous_search then return results end
+    if not search_index then
+      search_index = {}
+      for _, d in ipairs(C.schema) do
+        local key = d[1]
+        local label = key:sub(1,5) == 'unit_' and d[3] or setting_label(d)
+        search_index[d] = ((section_names[key] or '')..' '..label..' '..d[2]):lower()
+      end
+    end
+    previous_search = query
+    local needle = query:lower()
+    results = {}
+    for _, d in ipairs(C.schema) do
+      if search_index[d]:find(needle,1,true) then
+        local entries = results[d[1]]
+        if not entries then entries = {}; results[d[1]] = entries end
+        entries[#entries+1] = d
+      end
+    end
+    return results
   end
   local function setting(s,d)
     local value,changed=s[d[2]],false
@@ -52,8 +95,9 @@ function M.new(ui,app)
           if ui.Button('Save now') then app.save() end
           ui.TextDisabled('Saved per character. Host name switches and the 250-unit visibility limit still apply.')
           self.search=ui.InputTextWithHint('Search','Find a setting...',self.search,81)
+          local searching=self.search~=''
+          local entries=searching and matching_settings(self.search) or settings_by_section
           for _,section in ipairs(sections) do
-            local searching=self.search~=''
             if searching or ui.CollapsingHeader(section[2]) then
               if section[1]=='bars' then ui.TextWrapped('Remote HP is a percentage. Mana and endurance appear only when the server supplies them. Actual HP labels apply to yourself.') end
               if section[1]=='general' then ui.TextWrapped('Clicking plates targets the unit with a normal left click. Dragging or interacting with other windows does not target a plate. Show through walls is an explicit display option; invisibility and server targeting rules still apply.') end
@@ -64,17 +108,13 @@ function M.new(ui,app)
               end
               if section[1]=='auras' then ui.TextWrapped('Aura badges use known self or current-target buffs only. Servers may restrict target buff inspection. Whitelist matches literal names or name fragments.') end
               if section[1]=='colors' then ui.TextDisabled('Click a color swatch for the hue wheel, RGB values, hexadecimal input and quick colors.') end
-              for _,d in ipairs(C.schema) do
-                if d[1]==section[1] and (not searching or (section[2]..' '..setting_label(d)..' '..d[2]):lower():find(self.search:lower(),1,true)) then setting(s,d) end
-              end
+              for _,d in ipairs(entries[section[1]] or empty) do setting(s,d) end
             end
           end
-          if self.search~='' then
+          if searching then
             for _,unit in ipairs(C.units) do
-              for _,d in ipairs(C.schema) do
-                if d[1]=='unit_'..unit[1] and (unit[2]..' '..d[3]..' '..d[2]):lower():find(self.search:lower(),1,true) then
-                  ui.PushID(d[2]); ui.TextDisabled(unit[2]); setting(s,d); ui.PopID()
-                end
+              for _,d in ipairs(entries[unit_sections[unit[1]]] or empty) do
+                ui.PushID(d[2]); ui.TextDisabled(unit[2]); setting(s,d); ui.PopID()
               end
             end
           end
@@ -87,12 +127,11 @@ function M.new(ui,app)
           end
           ui.Separator()
           ui.PushID(self.unit)
-          for _,d in ipairs(C.schema) do
-            if d[1]=='unit_'..self.unit then
-              if d[2]~=self.unit..'_override' then ui.BeginDisabled(not s[self.unit..'_override']) end
-              setting(s,d)
-              if d[2]~=self.unit..'_override' then ui.EndDisabled() end
-            end
+          local override=self.unit..'_override'
+          for _,d in ipairs(settings_by_section[unit_sections[self.unit]] or empty) do
+            if d[2]~=override then ui.BeginDisabled(not s[override]) end
+            setting(s,d)
+            if d[2]~=override then ui.EndDisabled() end
           end
           ui.PopID()
           ui.EndTabItem()
@@ -100,7 +139,7 @@ function M.new(ui,app)
         if ui.BeginTabItem('Name rules') then
           ui.TextWrapped('First matching rule wins. Names are literal text: there is no Lua or pattern execution. Rules can recolor, resize or hide matching plates.')
           self.rule_name=ui.InputText('Name or fragment',self.rule_name,81)
-          self.rule_kind=combo(ui,'Entity kind',self.rule_kind,{'any','npc','player','pet'})
+          self.rule_kind=combo(ui,'Entity kind',self.rule_kind,rule_kinds)
           self.rule_exact=ui.Checkbox('Exact name',self.rule_exact)
           if ui.Button('Add rule') then
             local rule=C.rule{name=self.rule_name,kind=self.rule_kind,exact=self.rule_exact}
@@ -138,34 +177,61 @@ function M.new(ui,app)
           ui.NewLine()
           self.profile_name=ui.InputText('Profile name',self.profile_name,33)
           if ui.Button('Save named profile') then self.message=app.profile_save(self.profile_name) end
-          local names={}; for name in pairs(app.profiles()) do names[#names+1]=name end; table.sort(names)
+          local profiles=app.profiles()
+          local names
+          if app.profile_names then
+            names=app.profile_names()
+          else
+            names={}; for name in pairs(profiles) do names[#names+1]=name end; table.sort(names)
+          end
           for _,name in ipairs(names) do
             ui.PushID(name)
-            if ui.SmallButton('Load') then app.replace(app.profiles()[name]); self.message='Loaded '..name..'.' end
+            if ui.SmallButton('Load') then app.replace(profiles[name]); self.message='Loaded '..name..'.' end
             ui.SameLine()
-            if ui.SmallButton('Delete') then app.profiles()[name]=nil; app.changed(); self.message='Deleted '..name..'.' end
+            if ui.SmallButton('Delete') then
+              if app.profile_delete then self.message=app.profile_delete(name)
+              else profiles[name]=nil; app.changed(); self.message='Deleted '..name..'.' end
+            end
             ui.SameLine(); ui.Text(name); ui.PopID()
           end
           ui.Separator()
-          if ui.Button('Export current') then self.profile_text=C.export(app.settings()); self.message='Profile text is ready to select and copy.' end
+          if ui.Button('Export current') then
+            self.profile_text=C.export(app.settings())
+            self.profile_transfer='export'
+            self.message='Profile text is ready to select and copy.'
+          end
           ui.SameLine()
           if ui.Button('Import profile text') then
-            local imported,why=C.import(self.profile_text)
-            if imported then app.replace(imported); self.message='Imported profile.' else self.message=why end
+            if app.profile_transfer_on_demand and self.profile_transfer~='import' then
+              self.profile_text=''
+              self.profile_transfer='import'
+              self.message='Paste profile text, then select Import profile text again.'
+            else
+              local imported,why=C.import(self.profile_text)
+              if imported then
+                app.replace(imported); self.message='Imported profile.'; self.profile_transfer=nil
+              else self.message=why end
+            end
           end
-          self.profile_text=ui.InputTextMultiline('Profile data',self.profile_text,32769,-1,260)
+          if not app.profile_transfer_on_demand then
+            self.profile_text=ui.InputTextMultiline('Profile data',self.profile_text,32769,-1,260)
+          elseif self.profile_transfer then
+            ui.SameLine()
+            if ui.Button('Close profile text') then self.profile_transfer=nil; self.profile_text='' end
+            if self.profile_transfer=='export' then
+              local flags=ui.InputTextFlags
+              ui.InputTextMultiline('Profile data',self.profile_text,#self.profile_text,-1,260,flags and flags.ReadOnly)
+            elseif self.profile_transfer=='import' then
+              self.profile_text=ui.InputTextMultiline('Profile data',self.profile_text,32768,-1,260)
+            end
+          end
           ui.TextWrapped(self.message)
           ui.EndTabItem()
         end
         if ui.BeginTabItem('Preview & status') then
           ui.TextWrapped('These sample bars demonstrate colors and labels. World plates use the host renderer with scene depth and your normal name visibility settings.')
           ui.Text('Sample: Lv 65 Named guardian')
-          local function sample(label,n,c)
-            ui.PushStyleColor(ui.Col.PlotHistogram,((c>>16)&255)/255,((c>>8)&255)/255,(c&255)/255,1)
-            ui.ProgressBar(n,math.min(380,s.width*2),math.max(14,s.height),label)
-            ui.PopStyleColor()
-          end
-          sample('Health  62%',0.62,s.npc_color); sample('Mana  40%',0.4,s.mana_color); sample('Casting  1.8s',0.7,s.cast_color)
+          sample(ui,s,'Health  62%',0.62,s.npc_color); sample(ui,s,'Mana  40%',0.4,s.mana_color); sample(ui,s,'Casting  1.8s',0.7,s.cast_color)
           ui.Separator()
           local status=app.status()
           for _,text in ipairs(status) do ui.TextWrapped(text) end

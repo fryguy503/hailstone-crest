@@ -2,6 +2,7 @@
 #include "presentation_detail.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -40,9 +41,11 @@ float clamped(float value, float low, float high, float fallback)
 class Geometry {
 public:
     Geometry(const PlateStyle& style, const HailstoneNameplateFrame& frame, const HailstoneNameplateCandidate& actor,
-             const CanvasMetrics& metrics)
-        : style_(style), metrics_(metrics), font_(frame.font)
+             const CanvasMetrics& metrics, FrameDrawing& drawing)
+        : style_(style), metrics_(metrics), drawing_(drawing), font_(frame.font)
     {
+        plate_.first_command = drawing.commands.size();
+        plate_.first_text = drawing.text.size();
         unit_ = std::clamp(style.scale * clamped(actor.native_scale, 0.1f, 4.0f, 1), 0.1f, 4.0f);
         fs_ = std::clamp(clamped(frame.font_size, 4, 256, 14) * unit_ *
                          clamped(style.font_scale, 0.5f, 2, 1), 4.0f, 256.0f);
@@ -70,26 +73,26 @@ public:
         }
     }
 
-    std::optional<PreparedPlate> build();
+    std::optional<PlateModel> build();
 
 private:
     const PlateStyle& style_;
     const CanvasMetrics& metrics_;
+    FrameDrawing& drawing_;
     int32_t font_;
     float unit_, fs_, tag_font_, bar_font_, width_, gap_, ornament_ = 0, row_gap_, cast_width_, body_width_;
     float chevron_tip_ = 0, chevron_right_ = 0, reserved_ = 0, name_width_ = 0;
     bool target_ = false, failed_ = false, inside_ = false;
     std::string name_;
-    std::unordered_map<float, std::unordered_map<std::string, TextMetric>> measurements_;
-    PreparedPlate plate_;
+    PlateModel plate_;
     static constexpr auto infinity = std::numeric_limits<float>::infinity();
     Ink ink_{infinity, infinity, -infinity, -infinity};
 
     TextMetric measured(std::string_view text, float size);
     float extent(std::string_view text, float size);
     std::pair<float, float> text_height(std::string_view text, float size);
-    std::string fit(std::string_view text, float size, float width, std::string_view prefix = {}, std::string_view suffix = {});
-    void emit(HailstoneNameplateCommand command, const Ink& ink);
+    std::string_view fit(std::string_view text, float size, float width, std::string_view prefix = {}, std::string_view suffix = {});
+    void emit(HailstoneNameplateCommand command, const Ink& ink, std::string_view text = {});
     void rect(float x0, float y0, float x1, float y1, std::uint32_t color,
               float rounding = 0, float thickness = 0, float opacity = 1);
     void line(Point a, Point b, std::uint32_t color, float thickness, float opacity = 1);
@@ -110,16 +113,27 @@ private:
 TextMetric Geometry::measured(std::string_view text, float size)
 {
     if (text.empty()) return {0, size, 0, 0, 0, size};
-    auto& cache = measurements_[size];
-    auto key = std::string(text);
-    if (auto found = cache.find(key); found != cache.end()) return found->second;
+    auto key = std::hash<std::string_view>{}(text);
+    key ^= std::hash<std::uint32_t>{}(std::bit_cast<std::uint32_t>(size)) + (key << 6) + (key >> 2);
+    auto& entry = drawing_.measurements[key % drawing_.measurements.size()];
+    const auto metric = [](const HailstoneNameplateTextMetrics& m) {
+        return TextMetric{m.width, m.height, m.ink_x0, m.ink_y0, m.ink_x1, m.ink_y1};
+    };
+    if (entry.frame == drawing_.frame && entry.size == size && entry.font == font_ && entry.text == text) {
+        return metric(entry.bounds);
+    }
     const auto m = metrics_.measure(text, size, font_);
     if (m && std::isfinite(m->width) && std::isfinite(m->height) && m->width >= 0 && m->width <= 131072 &&
         m->height >= 0 && m->height <= 4096 && std::isfinite(m->ink_x0) && std::isfinite(m->ink_y0) &&
         std::isfinite(m->ink_x1) && std::isfinite(m->ink_y1) && std::abs(m->ink_x0) <= 131072 &&
         std::abs(m->ink_y0) <= 131072 && std::abs(m->ink_x1) <= 131072 && std::abs(m->ink_y1) <= 131072 &&
         m->ink_x1 >= m->ink_x0 && m->ink_y1 >= m->ink_y0) {
-        return cache.emplace(std::move(key), TextMetric{m->width, m->height, m->ink_x0, m->ink_y0, m->ink_x1, m->ink_y1}).first->second;
+        entry.text.assign(text);
+        entry.bounds = *m;
+        entry.size = size;
+        entry.font = font_;
+        entry.frame = drawing_.frame;
+        return metric(*m);
     }
     failed_ = true;
     return {0, size, 0, 0, 0, size};
@@ -138,40 +152,45 @@ std::pair<float, float> Geometry::text_height(std::string_view text, float size)
     return {std::max({size, m.height, m.y1}) - top, top};
 }
 
-std::string Geometry::fit(std::string_view text, float size, float available, std::string_view prefix, std::string_view suffix)
+std::string_view Geometry::fit(std::string_view text, float size, float available, std::string_view prefix, std::string_view suffix)
 {
     if (text.empty() || available <= 0) return {};
     // Measuring a badge then subtracting its positioned padding can round the
     // available space down by a few float ULPs.
     constexpr float pixel_tolerance = 0.001f;
-    std::string full(prefix);
-    full.append(text).append(suffix);
+    auto& fitted = drawing_.fitted;
+    std::string_view full = text;
+    if (!prefix.empty() || !suffix.empty()) {
+        fitted.assign(prefix).append(text).append(suffix);
+        full = fitted;
+    }
     if (extent(full, size) <= available + pixel_tolerance) return full;
-    std::string ellipsis(prefix);
-    ellipsis.append("...").append(suffix);
-    if (extent(ellipsis, size) > available + pixel_tolerance) return {};
-    const auto offsets = utf8_offsets(text);
+    fitted.assign(prefix).append("...").append(suffix);
+    if (extent(fitted, size) > available + pixel_tolerance) return {};
+    auto& offsets = drawing_.clipping_offsets;
+    utf8_offsets(text, offsets);
+    auto& candidate = drawing_.candidate;
     std::size_t low = 1, high = offsets.size();
     while (low < high) {
         const auto middle = low + (high - low) / 2;
-        std::string candidate(prefix);
-        candidate.append(text.substr(0, offsets[middle])).append("...").append(suffix);
+        candidate.assign(prefix).append(text.substr(0, offsets[middle])).append("...").append(suffix);
         if (extent(candidate, size) <= available + pixel_tolerance) {
-            ellipsis = std::move(candidate);
+            fitted.assign(candidate);
             low = middle + 1;
         } else high = middle;
     }
-    return ellipsis;
+    return fitted;
 }
 
-void Geometry::emit(HailstoneNameplateCommand c, const Ink& ink)
+void Geometry::emit(HailstoneNameplateCommand c, const Ink& ink, std::string_view text)
 {
     if (c.alpha <= 0) return;
-    if (plate_.commands.size() >= max_commands) {
+    if (drawing_.commands.size() - plate_.first_command >= max_commands) {
         failed_ = true;
         return;
     }
-    plate_.commands.push_back(c);
+    drawing_.commands.push_back(c);
+    if (!text.empty()) drawing_.text.insert(drawing_.text.end(), text.begin(), text.end());
     ink_.left = std::min(ink_.left, ink.left);
     ink_.top = std::min(ink_.top, ink.top);
     ink_.right = std::max(ink_.right, ink.right);
@@ -259,9 +278,8 @@ void Geometry::label(std::string_view text, float x, float y, float size, float 
         c.x = tx; c.y = ty;
         c.font_size = size;
         c.font = font_;
-        const auto& owned = plate_.text_storage.emplace_back(piece);
-        c.text = {owned.data(), static_cast<std::uint32_t>(owned.size())};
-        emit(c, {tx + ink.x0, ty + ink.y0, tx + ink.x1, ty + ink.y1});
+        c.text.bytes = static_cast<std::uint32_t>(piece.size());
+        emit(c, {tx + ink.x0, ty + ink.y0, tx + ink.x1, ty + ink.y1}, piece);
     };
     if (shadow) print(fitted, m, x + unit_, y + unit_, 0, 0.82f);
     if (prefix > 0 && prefix_color != color) {
@@ -491,7 +509,7 @@ void Geometry::draw_bar(const std::optional<Bar>& value, float y0, float height,
     }
 }
 
-std::optional<PreparedPlate> Geometry::build()
+std::optional<PlateModel> Geometry::build()
 {
     auto subtitle = style_.subtitle;
     const auto& level = style_.level;
@@ -512,7 +530,7 @@ std::optional<PreparedPlate> Geometry::build()
     const Badge* fallback = nullptr;
     if (show_name && (!style_.name_prefix.empty() || !style_.name_suffix.empty())) {
         auto decorated = fit(name_, fs_, name_width_, style_.name_prefix, style_.name_suffix);
-        if (!decorated.empty()) name_ = std::move(decorated);
+        if (!decorated.empty()) name_.assign(decorated);
         else if (style_.name_fallback_badge) fallback = &*style_.name_fallback_badge;
     }
 
@@ -540,10 +558,11 @@ std::optional<PreparedPlate> Geometry::build()
         column_width = std::max(column_width, bw);
     };
     if (fallback) add_badge(*fallback);
-    for (const auto& badge : style_.badges) add_badge(badge);
+    for (const auto& badge : std::span(style_.badges).first(style_.badge_count)) add_badge(badge);
     auto badge_layout = std::span(badges).first(badge_count);
     if (!style_.health && !style_.resource && !style_.cast && !show_name && subtitle.empty() && badge_layout.empty()) {
-        return hidden_plate();
+        plate_.hide = true;
+        return plate_;
     }
 
     const auto marker = target_ && style_.target_style == "arrow" ? 10 * unit_ : 0.0f;
@@ -665,12 +684,22 @@ std::optional<PreparedPlate> Geometry::build()
           level_prefix, style_.level_color);
     if (level_below) label(level, -width_ / 2, level_y, tag_font_, width_, style_.text_align, style_.level_color, true);
 
-    if (failed_ || plate_.vertex_cost > max_vertices) return std::nullopt;
-    if (plate_.commands.empty()) return hidden_plate();
+    if (failed_ || plate_.vertex_cost > max_vertices) {
+        drawing_.discard(plate_);
+        return std::nullopt;
+    }
+    const auto commands = std::span(drawing_.commands).subspan(plate_.first_command);
+    if (commands.empty()) {
+        plate_.hide = true;
+        return plate_;
+    }
     const auto width = ink_.right - ink_.left, height = ink_.bottom - ink_.top;
-    if (width < 0.01f || width > 4096 || height < 0.01f || height > 4096) return std::nullopt;
+    if (width < 0.01f || width > 4096 || height < 0.01f || height > 4096) {
+        drawing_.discard(plate_);
+        return std::nullopt;
+    }
     const auto dy = -ink_.bottom - style_.offset_y * unit_;
-    for (auto& c : plate_.commands) {
+    for (auto& c : commands) {
         if (c.kind == HAILSTONE_NAMEPLATE_TEXT || c.kind == HAILSTONE_NAMEPLATE_CIRCLE ||
             c.kind == HAILSTONE_NAMEPLATE_CIRCLE_FILLED) c.y += dy;
         else { c.y0 += dy; c.y1 += dy; }
@@ -682,16 +711,17 @@ std::optional<PreparedPlate> Geometry::build()
     plate_.max_stack = style_.max_stack * unit_;
     plate_.through_walls = style_.through_walls;
     plate_.clickable = style_.clickable;
-    return std::move(plate_);
+    plate_.command_count = commands.size();
+    return plate_;
 }
 
 } // namespace
 
-std::optional<PreparedPlate> render(const PlateStyle& style, const HailstoneNameplateFrame& frame,
-                                    const HailstoneNameplateCandidate& actor, const CanvasMetrics& metrics)
+std::optional<PlateModel> render(const PlateStyle& style, const HailstoneNameplateFrame& frame,
+                                const HailstoneNameplateCandidate& actor, const CanvasMetrics& metrics, FrameDrawing& drawing)
 {
     if (!metrics.measure || frame.font < 0 || frame.font > 6) return std::nullopt;
-    return Geometry(style, frame, actor, metrics).build();
+    return Geometry(style, frame, actor, metrics, drawing).build();
 }
 
 } // namespace crest::detail

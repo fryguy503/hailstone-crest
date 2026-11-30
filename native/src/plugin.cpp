@@ -35,6 +35,10 @@ constexpr auto secondary_caption_offset = offsetof(HailstoneNameplateCandidate, 
 crest::SettingsStore store;
 crest::Gameplay gameplay;
 crest::PresentationEngine presentation;
+crest::FrameDrawing canvas_drawing;
+crest::StackWorkspace canvas_stack;
+std::vector<std::optional<crest::PlateModel>> canvas_plates;
+std::vector<crest::StackPlate> canvas_layout;
 crest::ServerIndicators indicators;
 std::unordered_map<std::uint32_t, std::uint64_t> incarnations;
 struct LevelUpdate {
@@ -47,6 +51,7 @@ std::unordered_map<std::uint32_t, LevelUpdate> level_updates;
 bool registered = false, packets_allowed = false, ui_registered = false;
 bool settings_open = false, storage_ready = true, server_data = false, stopped = false;
 std::uint64_t revision = 0, indicator_scope = 0;
+std::uint64_t config_revision = 0, profile_revision = 0, scope_revision = 0;
 Clock::time_point next_character_poll{}, next_gameplay_poll{}, save_at{};
 
 std::uint64_t now_ms() {
@@ -182,12 +187,20 @@ void refresh_character(Clock::time_point now) {
     storage_ready = true;
     save_at = now + 1s;
     ++revision;
+    ++config_revision;
+    ++profile_revision;
+    ++scope_revision;
     reset_world();
 }
 
 void changed(bool reset_presentation = true) {
     store.changed = !store.file.empty();
-    if (reset_presentation) presentation.reset();
+    if (reset_presentation) {
+        presentation.reset();
+        ++config_revision;
+    } else {
+        ++profile_revision;
+    }
     save_at = Clock::now() + 1s;
     ++revision;
 }
@@ -245,18 +258,24 @@ void canvas(void*, const HailstoneNameplateFrame* frame) {
             return result;
         },
     };
-    std::vector<std::optional<crest::PreparedPlate>> plates(frame->candidate_count);
-    std::vector<crest::StackPlate> layout(frame->candidate_count);
+    if (!frame->candidate_count) return;
+    canvas_drawing.begin();
+    presentation.begin_frame(frame->now_ms);
+    canvas_plates.assign(frame->candidate_count, std::nullopt);
+    canvas_layout.assign(frame->candidate_count, {});
     std::size_t remaining = max_frame_commands, vertices = max_frame_vertices;
     for (std::uint32_t index = 0; index < frame->candidate_count; ++index) {
         const auto& actor = *hailstone_nameplate_candidate(frame, index);
-        auto& item = layout[index];
+        auto& item = canvas_layout[index];
         item.x = actor.x; item.y = actor.y; item.depth = actor.depth; item.id = actor.spawn_id;
         item.target = (actor.flags & HAILSTONE_NAMEPLATE_TARGET) != 0;
         observe_actor(actor);
-        if (!item.target && (Clock::now() - started >= 12ms || !remaining || !vertices)) {
+        const auto exhausted = !item.target && (Clock::now() - started >= 12ms || !remaining || !vertices);
+        // Even a visibility-filtered candidate can catch the host up to a pending level update.
+        const auto level = exhausted ? std::nullopt : observed_level(actor);
+        if (exhausted || !presentation.visible(actor, settings, player.in_combat)) {
             item.hide = true;
-            plates[index].emplace().hide = true;
+            canvas_plates[index].emplace().hide = true;
             continue;
         }
 
@@ -271,7 +290,7 @@ void canvas(void*, const HailstoneNameplateFrame* frame) {
         observation.remote_mana = source.resources.mana_percent;
         observation.remote_endurance = source.resources.endurance_percent;
         observation.con_color = source.consider_color;
-        observation.observed_level = observed_level(actor);
+        observation.observed_level = level;
         std::string legacy_caption;
         if (show_names && has_secondary_caption) {
             const auto* record = static_cast<const std::byte*>(frame->candidates) +
@@ -298,13 +317,19 @@ void canvas(void*, const HailstoneNameplateFrame* frame) {
         }
         observation.auras = std::span{aura_badges}.first(aura_count);
 
-        auto& plate = plates[index];
-        plate = presentation.prepare(*frame, actor, settings, observation, metrics);
-        if (!plate || plate->hide || plate->commands.size() > remaining || plate->vertex_cost > vertices) {
+        auto& plate = canvas_plates[index];
+        plate = presentation.prepare_visible(*frame, actor, settings, observation, metrics, canvas_drawing);
+        if (!plate || plate->hide) {
             item.hide = true;
             continue;
         }
-        remaining -= plate->commands.size();
+        if (plate->command_count > remaining || plate->vertex_cost > vertices) {
+            item.hide = true;
+            canvas_drawing.discard(*plate);
+            plate->command_count = 0;
+            continue;
+        }
+        remaining -= plate->command_count;
         vertices -= plate->vertex_cost;
         const auto& b = plate->bounds;
         item.bounds = {b.x, b.y, b.width, b.height};
@@ -314,13 +339,16 @@ void canvas(void*, const HailstoneNameplateFrame* frame) {
     }
 
     const auto& viewport = frame->viewport;
-    crest::stack_plates(layout, {viewport.x, viewport.y, viewport.width, viewport.height},
+    canvas_stack.place(canvas_layout, {viewport.x, viewport.y, viewport.width, viewport.height},
                        [&] { return Clock::now() - started >= 18ms; });
+    canvas_drawing.bind_text();
+    const auto commands = std::span(canvas_drawing.commands);
     for (std::uint32_t index = 0; index < frame->candidate_count; ++index) {
-        const auto& item = layout[index];
-        const auto& plate = plates[index];
+        const auto& item = canvas_layout[index];
+        const auto& plate = canvas_plates[index];
         if (!plate) continue;
-        auto model = plate->view(frame->frame, index, static_cast<float>(item.offset_y), item.hidden || item.hide);
+        auto model = plate->view(commands.subspan(plate->first_command, plate->command_count),
+                                 frame->frame, index, static_cast<float>(item.offset_y), item.hidden || item.hide);
         host->nameplate_submit(host->host, &model);
     }
 }
@@ -425,6 +453,9 @@ int ui_settings(void*, const HailstoneArgs*, HailstoneOut* out) {
     put(out, "open", HAILSTONE_BOOL, settings_open);
     put(out, "enabled", HAILSTONE_BOOL, store.data.settings.boolean("enabled") && !stopped);
     put(out, "revision", HAILSTONE_INT, static_cast<std::int64_t>(revision));
+    put(out, "config_revision", HAILSTONE_INT, static_cast<std::int64_t>(config_revision));
+    put(out, "profile_revision", HAILSTONE_INT, static_cast<std::int64_t>(profile_revision));
+    put(out, "scope_revision", HAILSTONE_INT, static_cast<std::int64_t>(scope_revision));
     put(out, "has_character", HAILSTONE_BOOL, storage_ready && !store.file.empty());
     put(out, "available", HAILSTONE_BOOL, nameplate_api_available());
     put(out, "server_data", HAILSTONE_BOOL, server_data);
@@ -484,6 +515,14 @@ int ui_delete_profile(void*, const HailstoneArgs* args, HailstoneOut* out) {
     return result(out, true);
 }
 
+int ui_view_flags(void*, const HailstoneArgs*, HailstoneOut* out) {
+    const auto& settings = store.data.settings;
+    const bool personal = !stopped && storage_ready && !store.file.empty() &&
+                          settings.boolean("enabled") && settings.boolean("personal_bar");
+    put(out, nullptr, HAILSTONE_INT, (settings_open ? 1 : 0) | (personal ? 2 : 0));
+    return 1;
+}
+
 int ui_personal(void*, const HailstoneArgs*, HailstoneOut* out) {
     const auto& player = gameplay.player();
     if (!player.in_zone || !storage_ready) return 0;
@@ -525,6 +564,7 @@ void refresh_ui() {
             {"settings", ui_settings}, {"get_config", ui_config}, {"get_profiles", ui_profiles},
             {"replace_settings", ui_replace}, {"save_settings", ui_save}, {"save_profile", ui_save_profile},
             {"delete_profile", ui_delete_profile}, {"personal", ui_personal}, {"set_setting", ui_set_setting},
+            {"view_flags", ui_view_flags},
         };
         for (const auto& [name, method] : functions) host->add_ui_function(host->host, name, method, nullptr);
     }
@@ -539,6 +579,9 @@ void refresh_ui() {
 } // namespace
 
 HAILSTONE_API void InitializePlugin() {
+    // A surviving UI cache must also be invalidated when this library is replaced.
+    scope_revision = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        Clock::now().time_since_epoch()).count());
     if (!nameplate_api_available() && HAILSTONE_HOST_HAS(host, log))
         host->log(host->host, 2, "Crest requires a Hailstone build with the merged native nameplate SDK.");
     refresh_character(Clock::now());
@@ -554,6 +597,9 @@ HAILSTONE_API void ShutdownPlugin() {
     store.open({});
     next_character_poll = {};
     ++revision;
+    ++config_revision;
+    ++profile_revision;
+    ++scope_revision;
     reset_world();
 }
 

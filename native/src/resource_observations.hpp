@@ -28,6 +28,8 @@ public:
     // Supply a current group member or extended target. The caller owns that scope.
     bool receive(std::uint16_t opcode, std::span<const std::byte> bytes, ResourceActor actor);
     ResourceValues values(ResourceActor actor) const;
+    bool contains(std::uint32_t id) const { return entries_.contains(id); }
+    bool empty() const { return entries_.empty(); }
     void prune(std::span<const ResourceActor> tracked);
     void remove(std::uint32_t id);
     void reset();

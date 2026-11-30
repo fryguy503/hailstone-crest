@@ -4,14 +4,17 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -63,6 +66,7 @@ struct FakeHost {
     std::map<std::string, HailstoneUiFn> ui_functions;
     std::vector<Submission> submitted;
     HailstoneSpawn spawn{};
+    std::string character_dir;
 
     FakeHost() {
         api.abi = HAILSTONE_PLUGIN_ABI;
@@ -547,6 +551,82 @@ void controls_are_visible_and_share_state() {
     hailstone_plugin_set_host(nullptr);
 }
 
+void visibility_flags_and_scoped_revisions() {
+    namespace fs = std::filesystem;
+    using namespace std::chrono_literals;
+    const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto workspace = fs::temp_directory_path() / ("crest-view-flags-" + suffix);
+    fs::create_directories(workspace / "First");
+    fs::create_directories(workspace / "Second");
+
+    FakeHost fake;
+    fake.character_dir = (workspace / "First").string();
+    fake.api.get_player = [](void*, HailstonePlayer* player) {
+        player->in_zone = 1;
+        player->game_state = GAMESTATE_INGAME;
+        std::memcpy(player->name, "SameName", sizeof("SameName"));
+        return 1;
+    };
+    fake.api.character_config_dir = [](void* data, char* out, std::size_t capacity) {
+        const auto& path = static_cast<FakeHost*>(data)->character_dir;
+        if (path.size() >= capacity) return 0;
+        std::memcpy(out, path.c_str(), path.size() + 1);
+        return static_cast<int>(path.size());
+    };
+    hailstone_plugin_set_host(&fake.api);
+    InitializePlugin();
+
+    const auto invoke = [&](const char* method, const HailstoneArgs& args = {}) {
+        HailstoneOut out;
+        require(fake.ui_functions.at(method)(nullptr, &args, &out) == 1, "a Crest UI call returns one value");
+        return out.fields;
+    };
+    const auto flags = [&] {
+        const auto output = invoke("view_flags").at("");
+        require(output.kind == HAILSTONE_INT, "view flags are an integer without a table");
+        return output.i;
+    };
+    const auto text = [](const char* value) { return HailstoneValue{HAILSTONE_STRING, 0, 0, value}; };
+    const auto initial = invoke("settings");
+    require(initial.at("has_character").i && flags() == 0, "character scope alone shows no panels");
+    fake.run_command("");
+    require(flags() == 1, "opening Settings sets only the Settings bit");
+    require(invoke("replace_settings", {{text("CREST1\npersonal_bar=true")}}).at("").i && flags() == 3,
+            "enabling the personal display sets its independent visibility bit");
+    const auto changed_settings = invoke("settings");
+    require(changed_settings.at("revision").i > initial.at("revision").i &&
+            changed_settings.at("config_revision").i > initial.at("config_revision").i &&
+            changed_settings.at("profile_revision").i == initial.at("profile_revision").i &&
+            changed_settings.at("scope_revision").i == initial.at("scope_revision").i,
+            "settings changes only bump compatibility and configuration revisions");
+    require(invoke("save_profile", {{text("Profile"), text("CREST1\npersonal_bar=true")}}).at("").i,
+            "profiles may be saved in character scope");
+    const auto saved_profile = invoke("settings");
+    require(invoke("delete_profile", {{text("Profile")}}).at("").i, "saved profiles may be deleted");
+    const auto deleted_profile = invoke("settings");
+    require(deleted_profile.at("revision").i > saved_profile.at("revision").i &&
+            deleted_profile.at("revision").i > changed_settings.at("revision").i &&
+            deleted_profile.at("profile_revision").i > saved_profile.at("profile_revision").i &&
+            saved_profile.at("profile_revision").i > changed_settings.at("profile_revision").i &&
+            deleted_profile.at("config_revision").i == changed_settings.at("config_revision").i,
+            "adding and deleting profiles bumps profile and compatibility revisions");
+
+    fake.character_dir = (workspace / "Second").string();
+    std::this_thread::sleep_for(260ms);
+    OnPulse();
+    const auto switched = invoke("settings");
+    require(switched.at("scope_revision").i > deleted_profile.at("scope_revision").i &&
+            switched.at("config_revision").i > deleted_profile.at("config_revision").i &&
+            switched.at("profile_revision").i > deleted_profile.at("profile_revision").i && flags() == 1,
+            "switching the profile path with the same player name reloads settings and revisions");
+    ShutdownPlugin();
+    hailstone_plugin_set_host(nullptr);
+    fs::remove(workspace / "First" / "crest-settings.txt");
+    fs::remove(workspace / "First");
+    fs::remove(workspace / "Second");
+    fs::remove(workspace);
+}
+
 } // namespace
 
 int main() {
@@ -558,6 +638,7 @@ int main() {
         replacement_commands_and_packets();
         level_updates_follow_the_living_spawn();
         controls_are_visible_and_share_state();
+        visibility_flags_and_scoped_revisions();
         std::cout << "Crest native plugin smoke test passed\n";
         return 0;
     } catch (const std::exception& error) {

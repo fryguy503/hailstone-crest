@@ -17,11 +17,16 @@ inline constexpr std::size_t max_profile_bytes = 32768;
 inline constexpr std::size_t max_profiles = 16;
 inline constexpr std::size_t max_rules = 64;
 
+constexpr char lowercase_ascii(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
 struct Rule {
     std::string name, kind = "any";
     bool exact = false, enabled = true, hide = false;
     std::uint32_t color = 0xe5b454;
     double scale = 1;
+    std::string folded_name;
 };
 
 class Settings {

@@ -259,6 +259,8 @@ std::optional<Settings> Settings::import(std::string_view input) {
         if (line.starts_with("rule|")) {
             auto rule = parse_rule(line.substr(5));
             if (!rule || result.rules_.size() >= max_rules) return {};
+            rule->folded_name = rule->name;
+            std::transform(rule->folded_name.begin(), rule->folded_name.end(), rule->folded_name.begin(), lowercase_ascii);
             result.rules_.push_back(std::move(*rule));
         } else {
             if (line.find('=') == line.npos) return {};

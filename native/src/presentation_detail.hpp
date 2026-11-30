@@ -31,14 +31,15 @@ struct PlateStyle {
     std::string_view text_align, health_text_align, cast_text_align;
     bool show_name = true, show_marker = false, stack = false, through_walls = false, clickable = true;
     std::optional<Bar> health, resource, cast;
-    std::vector<Badge> badges;
+    std::array<Badge, 8> badges;
+    std::size_t badge_count = 0;
     std::optional<Badge> name_fallback_badge;
 };
 
-std::optional<PreparedPlate> render(const PlateStyle&, const HailstoneNameplateFrame&,
-                                    const HailstoneNameplateCandidate&, const CanvasMetrics&);
-std::vector<std::size_t> utf8_offsets(std::string_view);
+std::optional<PlateModel> render(const PlateStyle&, const HailstoneNameplateFrame&,
+                                 const HailstoneNameplateCandidate&, const CanvasMetrics&, FrameDrawing&);
+void utf8_offsets(std::string_view, std::vector<std::size_t>&);
 std::string clean_text(std::string_view, std::size_t);
-PreparedPlate hidden_plate();
+PlateModel hidden_plate();
 
 } // namespace crest::detail
