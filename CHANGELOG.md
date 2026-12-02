@@ -1,5 +1,12 @@
 # Changes
 
+## 0.3.2
+
+- Corrected the minimum client version to Hailstone 0.7.2-beta.
+- Fixed native settings and Lua settings migration for Windows profile directories with non-ASCII names.
+- Limited Bastion's custom server indicators to its production world.
+- Updated the install repository to `fryguy503/hailstone-crest`.
+
 ## 0.3.1
 
 - Reduce idle Lua allocations and reuse work in the settings and personal resource windows.

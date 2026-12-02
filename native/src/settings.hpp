@@ -54,6 +54,8 @@ struct SettingsData {
     Profiles profiles;
 };
 
+std::filesystem::path host_storage_directory(std::string_view bytes);
+
 class SettingsStore {
 public:
     SettingsData data;

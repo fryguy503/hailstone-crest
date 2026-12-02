@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <vector>
 
@@ -74,6 +75,19 @@ void reset_indicators() {
     indicators.reset();
     incarnations.clear();
     server_data = false;
+}
+
+bool bastion_indicator_world() {
+    if (!HAILSTONE_HOST_HAS(host, server_info)) return false;
+    HailstoneServer server{};
+    server.size = sizeof(server);
+    if (!host->server_info(host->host, &server)) return false;
+
+    const auto matches = [](std::string_view field, std::string_view expected) {
+        return std::ranges::equal(field.substr(0, field.find('\0')), expected, {}, crest::lowercase_ascii);
+    };
+    return matches({server.host, sizeof(server.host)}, "login.bastiongame.com") &&
+           matches({server.world, sizeof(server.world)}, "bastion - production");
 }
 
 void reset_world() {
@@ -139,9 +153,13 @@ void observe_actor(const HailstoneNameplateCandidate& actor) {
 
 std::filesystem::path host_directory(int (*method)(void*, char*, std::size_t)) {
     std::array<char, 4096> dir{};
-    const int length = method(host->host, dir.data(), dir.size());
-    if (length <= 0 || static_cast<std::size_t>(length) >= dir.size()) return {};
-    return std::filesystem::path(dir.data());
+    try {
+        const int length = method(host->host, dir.data(), dir.size());
+        if (length <= 0 || static_cast<std::size_t>(length) >= dir.size()) return {};
+        return crest::host_storage_directory({dir.data(), static_cast<std::size_t>(length)});
+    } catch (const std::system_error&) {
+        return {};
+    }
 }
 
 std::filesystem::path legacy_settings_path(std::string_view character) {
@@ -619,13 +637,20 @@ HAILSTONE_API void OnPulse() {
 
 HAILSTONE_API void OnBeginZone() { reset_world(); }
 HAILSTONE_API void SetGameState(int state) {
-    if (state != GAMESTATE_INGAME) level_updates.clear();
+    if (state != GAMESTATE_INGAME) {
+        reset_indicators();
+        level_updates.clear();
+    }
 }
 HAILSTONE_API void OnRemoveSpawn(std::uint32_t id) { forget_actor(id); }
 HAILSTONE_API int OnPacket(int stream, int direction, HailstonePacket* packet) {
     if (!packets_allowed || stream != HAILSTONE_STREAM_ZONE || direction != HAILSTONE_IN || !packet || !packet->data) return 0;
     const auto bytes = std::as_bytes(std::span{packet->data, packet->size});
     if (packet->opcode == 0x7d1c || packet->opcode == 0x7d1d) {
+        if (!bastion_indicator_world()) {
+            if (server_data) reset_indicators();
+            return 0;
+        }
         if (HAILSTONE_HOST_HAS(host, get_player) && !gameplay.refresh_identity(host)) {
             sync_indicator_scope();
             return 0;

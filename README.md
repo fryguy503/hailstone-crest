@@ -1,6 +1,6 @@
 # Hailstone Crest
 
-Crest is a compiled add-on for Windows x64, Linux x64, and Apple Silicon macOS. It uses Hailstone's native nameplate canvas. Type `/crest` to open the full configuration window. See the [native install and compatibility guide](native/README.md) for the supported clients and how to carry over your Lua settings.
+Crest is a compiled nameplate add-on for Hailstone 0.7.2-beta or later on Windows x64, Linux x64, and Apple Silicon macOS. In **Add-ons** on Hailstone's login screen, enter `fryguy503/hailstone-crest`. Type `/crest` in game to open the configuration window. The [native install guide](native/README.md) explains how to carry over your Lua settings.
 
 The archived Lua release is available as `v0.3.0-preview.4` for Hailstone builds that support it.
 
@@ -44,7 +44,7 @@ Disabling/removing the managed add-on removes its presentation hooks and hit are
 
 Remote HP is normally a percentage. Actual HP is shown only for yourself. Resource bars use the host's known self/group values, supplemented by exact received updates for current group/extended-target actors. Unknown values remain hidden; a legitimate zero remains visible. Supplemental resource observations clear when tracking scope, entity identity or actor lifetime ends.
 
-Optional indicators activate automatically when compatible data arrives. These may include detection of your current concealment, pacify, mez and shared marker symbols. Detection does not claim a permanent see-invisible stat. Incomplete status snapshots never replace a complete one, and status expires after five seconds without a complete refresh. Shared marks use authoritative received updates, with group and raid scopes kept separate.
+On **Bastion - Production** through `login.bastiongame.com`, Crest can display server-provided concealment detection, pacify, mez and shared marker symbols. Status expires after five seconds without a complete refresh. Shared marks follow the server's group and raid scopes. Hailstone's standard nameplate features are available across servers.
 
 `INV` means regular invisibility, `IVU` means invisibility to undead, and `INV+IVU` means both. `HID` indicates observed concealment with no known matching type. Crest can read the exact types from a compatible server's NPC snapshots or from effects Hailstone knows for your character and current target. Host visibility rules determine which actors have plates.
 

@@ -9,6 +9,7 @@
 #include <locale>
 #include <random>
 #include <sstream>
+#include <system_error>
 #include <unordered_set>
 
 namespace crest {
@@ -294,6 +295,30 @@ std::string Settings::export_text() const {
         result += std::to_string(rule.color) + "|" + format_number(rule.scale);
     }
     return result;
+}
+
+std::filesystem::path host_storage_directory(std::string_view bytes) {
+    namespace fs = std::filesystem;
+    if (bytes.empty() || bytes.find('\0') != bytes.npos) return {};
+    const std::u8string utf8(bytes.begin(), bytes.end());
+#ifdef _WIN32
+    // Hailstone creates these directories before reporting them. Older hosts may
+    // return path::string() in the Windows code page. Only accept an existing directory.
+    const auto existing_directory = [](const auto& text) -> fs::path {
+        try {
+            fs::path path(text);
+            std::error_code ec;
+            if (fs::is_directory(storage_path(path), ec)) return path;
+        } catch (const std::system_error&) {
+            // The bytes may be invalid in this encoding.
+        }
+        return {};
+    };
+    const auto path = existing_directory(utf8);
+    return path.empty() ? existing_directory(bytes) : path;
+#else
+    return fs::path(utf8);
+#endif
 }
 
 void SettingsStore::open(std::filesystem::path path, const std::filesystem::path& legacy) {

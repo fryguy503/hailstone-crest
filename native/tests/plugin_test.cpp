@@ -9,11 +9,13 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -66,6 +68,7 @@ struct FakeHost {
     std::map<std::string, HailstoneUiFn> ui_functions;
     std::vector<Submission> submitted;
     HailstoneSpawn spawn{};
+    HailstoneServer server{};
     std::string character_dir;
 
     FakeHost() {
@@ -353,9 +356,45 @@ void replacement_commands_and_packets() {
                                       0, 0, 1, 0, 42, 0, 2, 0};
     const auto original = bytes;
     HailstonePacket packet{0x7d1d, bytes.data(), bytes.size()};
+    std::array<std::uint8_t, 16> marker{0x31, 0x4d, 0x50, 0x4e, 1, 1, 1, 1, 43, 0, 0, 0, 0, 0, 0, 0};
+    HailstonePacket marker_packet{0x7d1c, marker.data(), marker.size()};
+    const auto server_data_active = [&] {
+        HailstoneOut out;
+        fake.ui_functions.at("settings")(nullptr, nullptr, &out);
+        return out.fields.at("server_data").i != 0;
+    };
+    const auto expect_ignored = [&] {
+        require(OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet) == 0 &&
+                OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &marker_packet) == 0,
+                "custom packets pass through");
+        require(!server_data_active(), "custom indicators require the Bastion login host and world");
+        fake.render(actor);
+        fake.expect_labels({"80%", "Crypt Guardian"});
+    };
+    expect_ignored(); // An SDK with no server_info callback.
+    fake.api.server_info = [](void* data, HailstoneServer* out) {
+        const auto& server = static_cast<FakeHost*>(data)->server;
+        if (!server.size) return 0;
+        *out = server;
+        return 1;
+    };
+    expect_ignored(); // The host has no current world.
+    const auto set_identity = [&](std::string_view login, std::string_view world) {
+        fake.server = {};
+        fake.server.size = sizeof(fake.server);
+        login.copy(fake.server.host, sizeof(fake.server.host) - 1);
+        world.copy(fake.server.world, sizeof(fake.server.world) - 1);
+    };
+    set_identity("login.bastiongame.com.example.net", "Bastion - Production");
+    expect_ignored();
+    set_identity("login.bastiongame.com", "Other World");
+    expect_ignored();
+    set_identity("LOGIN.BASTIONGAME.COM", "Bastion - Production");
     require(OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_OUT, &packet) == 0, "outbound packet passes through");
     fake.render(actor);
     fake.expect_labels({"80%", "Crypt Guardian"});
+    require(OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &marker_packet) == 0 && server_data_active(),
+            "Bastion group marker is observed");
     require(OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet) == 0 && bytes == original &&
             packet.opcode == 0x7d1d && packet.size == bytes.size() && packet.data == bytes.data(),
             "inbound observation leaves the packet untouched");
@@ -370,6 +409,11 @@ void replacement_commands_and_packets() {
     OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet);
     fake.render(actor);
     fake.expect_labels({"80%", "(Crypt Guardian)", "IVU"});
+    set_identity("login.example.net", "Other World");
+    expect_ignored(); // Reject new data and clear any Bastion markers still held.
+    set_identity("login.bastiongame.com", "Bastion - Production");
+    OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet);
+    require(server_data_active(), "Bastion packets resume when its world is active");
 
     fake.caps &= ~HAILSTONE_CAP_PACKETS;
     OnPulse();
@@ -384,6 +428,13 @@ void replacement_commands_and_packets() {
     OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet);
     fake.render(actor);
     fake.expect_labels({"80%", "(Crypt Guardian)", "IVU"});
+    SetGameState(GAMESTATE_CHARSELECT);
+    require(!server_data_active(), "leaving the game clears Bastion indicators");
+    fake.render(actor);
+    fake.expect_labels({"80%", "Crypt Guardian"});
+    SetGameState(GAMESTATE_INGAME);
+    OnPacket(HAILSTONE_STREAM_ZONE, HAILSTONE_IN, &packet);
+    require(server_data_active(), "Bastion packets resume after entering the game");
     OnBeginZone();
     fake.render(actor);
     fake.expect_labels({"80%", "Crypt Guardian"});
@@ -627,6 +678,73 @@ void visibility_flags_and_scoped_revisions() {
     fs::remove(workspace);
 }
 
+void unicode_host_paths_import_and_save() {
+    namespace fs = std::filesystem;
+    const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto workspace = fs::temp_directory_path() / ("crest-utf8-" + suffix);
+    require(fs::create_directory(workspace), "create a private Unicode settings fixture");
+    struct Scratch {
+        fs::path path;
+        ~Scratch() { std::error_code ec; fs::remove_all(path, ec); }
+    } scratch{workspace};
+    const auto root = scratch.path / u8"Jos\u00e9";
+    const auto plugin_dir = root / "plugin-config" / "crest";
+    const auto legacy = root / "scripts" / "config" / "crest" / "crest" / "characters" / "78_79" / "5a.lua";
+    fs::create_directories(plugin_dir);
+    fs::create_directories(legacy.parent_path());
+    require(static_cast<bool>(std::ofstream(legacy) <<
+            R"(return { ["settings"] = { ["enabled"] = false }, ["version"] = 1 })"),
+            "write a legacy save inside the Unicode profile");
+
+    FakeHost fake;
+    const auto utf8_dir = plugin_dir.u8string();
+    fake.character_dir.assign(utf8_dir.begin(), utf8_dir.end());
+    fake.api.character_config_dir = [](void* data, char* out, std::size_t capacity) {
+        const auto& path = static_cast<FakeHost*>(data)->character_dir;
+        if (path.size() >= capacity) return 0;
+        std::memcpy(out, path.c_str(), path.size() + 1);
+        return static_cast<int>(path.size());
+    };
+    fake.api.config_dir = fake.api.character_config_dir;
+    fake.api.server_info = [](void*, HailstoneServer* server) {
+        std::memcpy(server->world_host, "x", sizeof("x"));
+        std::memcpy(server->world, "y", sizeof("y"));
+        return 1;
+    };
+    fake.api.get_player = [](void*, HailstonePlayer* player) {
+        player->in_zone = 1;
+        player->game_state = GAMESTATE_INGAME;
+        std::memcpy(player->name, "Z", sizeof("Z"));
+        return 1;
+    };
+    hailstone_plugin_set_host(&fake.api);
+    InitializePlugin();
+    require(fake.option_get && !fake.option_get(nullptr), "the legacy Unicode settings path is imported");
+    fake.run_command("save");
+    require(fs::is_regular_file(plugin_dir / "crest-settings.txt"), "the save uses the exact Unicode path");
+    ShutdownPlugin();
+
+    fake.api.config_dir = nullptr;
+    InitializePlugin();
+    require(!fake.option_get(nullptr), "the native Unicode settings path is reopened");
+    ShutdownPlugin();
+    hailstone_plugin_set_host(nullptr);
+
+#ifdef _WIN32
+    std::string native_dir;
+    try {
+        native_dir = plugin_dir.string();
+    } catch (const std::system_error&) {
+        // The active code page may not represent this directory name.
+    }
+    if (!native_dir.empty())
+        require(crest::host_storage_directory(native_dir) == plugin_dir,
+                "existing paths reported in the Windows code page remain supported");
+    require(crest::host_storage_directory(fake.character_dir + "-missing").empty(),
+            "reject a Windows directory absent in both encodings");
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -639,6 +757,7 @@ int main() {
         level_updates_follow_the_living_spawn();
         controls_are_visible_and_share_state();
         visibility_flags_and_scoped_revisions();
+        unicode_host_paths_import_and_save();
         std::cout << "Crest native plugin smoke test passed\n";
         return 0;
     } catch (const std::exception& error) {
