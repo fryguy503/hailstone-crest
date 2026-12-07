@@ -1,4 +1,7 @@
 -- SPDX-License-Identifier: MIT
+local ok, native_manager = pcall(function() return hs.UI.Supports("nameplates", "Revision") end)
+if ok and native_manager == true then return end
+
 local Config = dofile("crest/config.lua")
 local Panel = dofile("crest/panel.lua")
 local Personal = dofile("crest/personal.lua")

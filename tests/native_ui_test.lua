@@ -6,6 +6,22 @@ local function equal(actual, expected)
     assert(actual == expected, tostring(actual) .. ' ~= ' .. tostring(expected))
 end
 
+do
+    local checked = false
+    local env = setmetatable({
+        hs = {UI = {Supports = function(group, feature)
+            equal(group, "nameplates")
+            equal(feature, "Revision")
+            checked = true
+            return true
+        end}},
+        dofile = function() error("Crest helpers should not load on a host with the native manager") end,
+        ui = {window = function() error("Crest should not register a duplicate window") end},
+    }, {__index = _G})
+    assert(loadfile("native/ui/crest.lua", "t", env))()
+    equal(checked, true)
+end
+
 local function fixture(legacy)
     local f = {
         time = 0, calls = {}, windows = {}, labels = {}, wrapped = {}, clicks = {}, inputs = {},

@@ -271,6 +271,9 @@ local function runtime(options)
   local mq={configDir='mock/config',TLO={Group={GroupSize=function() return #(state.group or {}) end,
     Member=function(i) return {Spawn={ID=function() return (state.group or {})[i+1] end}} end},Me={Combat=function() return state.combat end,
     CombatState=function() return state.combat_state or 'ACTIVE' end}},imgui={}}
+  if options.native_manager~=nil then
+    mq.TLO.Hailstone={NativeNameplateManager=function() return options.native_manager end}
+  end
   mq.gettime=function() return state.time end
   mq.delay=function(ms) return coroutine.yield(ms) end
   mq.bind=function(name,fn) equal(name,'/crest'); state.command=fn end
@@ -376,6 +379,22 @@ local function has_icon(plate,icon)
   for _,b in ipairs((plate or {}).badges or {}) do if b.icon==icon then return true end end
   return false
 end
+
+test('native manager handoff exits before loading settings or registering addon presentation',function()
+  local r=runtime{native_manager=true}
+  equal(coroutine.status(r.thread),'dead')
+  equal(r.engine,nil)
+  equal(r.command,nil)
+  equal(r.draw,nil)
+  equal(r.registrations,0)
+  equal(next(r.packets),nil)
+  equal(#r.loads,0)
+  equal(#r.saves,0)
+
+  r=runtime{native_manager=false}
+  equal(r.registrations,1)
+  r:stop()
+end)
 
 test('startup without a logged-in character uses ordinary plates',function()
   local r=runtime{player=false}

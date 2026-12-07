@@ -25,6 +25,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr auto canvas_caps = HAILSTONE_CAP_READ | HAILSTONE_CAP_UI | HAILSTONE_CAP_EXTEND;
+// HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER in the host SDK. Crest builds with the older ABI 3 SDK.
+constexpr std::uint32_t native_nameplate_manager_cap = 128u;
 constexpr std::size_t max_observed_actors = 1024;
 constexpr std::size_t max_frame_commands = 32768, max_frame_vertices = 262144;
 constexpr std::uint16_t spawn_appearance_opcode = 0x0971;
@@ -51,6 +53,9 @@ std::unordered_map<std::uint32_t, LevelUpdate> level_updates;
 
 bool registered = false, packets_allowed = false, ui_registered = false;
 bool settings_open = false, storage_ready = true, server_data = false, stopped = false;
+enum class ClientMode { Pending, Legacy, Native };
+ClientMode client_mode = ClientMode::Pending;
+bool world_capabilities_checked = false;
 std::uint64_t revision = 0, indicator_scope = 0;
 std::uint64_t config_revision = 0, profile_revision = 0, scope_revision = 0;
 Clock::time_point next_character_poll{}, next_gameplay_poll{}, save_at{};
@@ -63,6 +68,28 @@ std::uint64_t now_ms() {
 bool nameplate_api_available() {
     return HAILSTONE_HOST_HAS(host, nameplate_spell_icon) && host->caps && host->nameplate_register &&
            host->nameplate_unregister && host->nameplate_submit && host->nameplate_measure_text;
+}
+
+void yield_to_native_manager() {
+    if (registered && HAILSTONE_HOST_HAS(host, nameplate_unregister)) host->nameplate_unregister(host->host);
+    if (client_mode == ClientMode::Legacy && HAILSTONE_HOST_HAS(host, remove_command))
+        host->remove_command(host->host, "/crest");
+    registered = packets_allowed = settings_open = false;
+    client_mode = ClientMode::Native;
+    if (HAILSTONE_HOST_HAS(host, log))
+        host->log(host->host, 1, "Crest is inactive. Configure native nameplates in Modern under EQ > UI Managers > Nameplate Manager.");
+}
+
+bool has_native_world_capability() {
+    if (client_mode == ClientMode::Native) return true;
+    if (world_capabilities_checked || !HAILSTONE_HOST_HAS(host, world_capabilities)) return false;
+    const auto caps = host->world_capabilities(host->host);
+    // No flags are available until the host grants world access. Recheck before submitting the first plate.
+    if (caps == 0) return false;
+    world_capabilities_checked = true;
+    if ((caps & native_nameplate_manager_cap) == 0) return false;
+    yield_to_native_manager();
+    return true;
 }
 
 void reply(std::string_view message) {
@@ -249,6 +276,7 @@ std::span<const crest::PlateBadge> server_badges(std::array<crest::PlateBadge, 4
 }
 
 void canvas(void*, const HailstoneNameplateFrame* frame) {
+    if (has_native_world_capability()) return;
     const auto& settings = store.data.settings;
     if (!storage_ready || stopped || !settings.boolean("enabled") || !frame || frame->size < sizeof(*frame) ||
         frame->candidate_count > max_observed_actors ||
@@ -392,13 +420,14 @@ void refresh_registration() {
 }
 
 void set_enabled(bool value) {
-    if (!storage_ready) return;
+    if (client_mode != ClientMode::Legacy || !storage_ready) return;
     stopped = false;
     store.data.settings.set("enabled", value);
     changed();
 }
 
 void command(void*, const char* argument) {
+    if (client_mode != ClientMode::Legacy || has_native_world_capability()) return;
     std::string_view value = argument ? argument : "";
     const auto first = value.find_first_not_of(" \t");
     value = first == value.npos ? std::string_view{} : value.substr(first, value.find_last_not_of(" \t") - first + 1);
@@ -499,6 +528,7 @@ int ui_profiles(void*, const HailstoneArgs*, HailstoneOut* out) {
 }
 
 int ui_replace(void*, const HailstoneArgs* args, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) return result(out, false);
     const auto* text = string_argument(args, 0);
     if (!storage_ready || !text) return result(out, false);
     auto replacement = crest::Settings::import(text);
@@ -510,10 +540,11 @@ int ui_replace(void*, const HailstoneArgs* args, HailstoneOut* out) {
 }
 
 int ui_save(void*, const HailstoneArgs*, HailstoneOut* out) {
-    return result(out, storage_ready && store.save());
+    return result(out, client_mode == ClientMode::Legacy && storage_ready && store.save());
 }
 
 int ui_save_profile(void*, const HailstoneArgs* args, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) return result(out, false);
     const auto* name = string_argument(args, 0);
     const auto* text = string_argument(args, 1);
     auto& profiles = store.data.profiles;
@@ -527,6 +558,7 @@ int ui_save_profile(void*, const HailstoneArgs* args, HailstoneOut* out) {
 }
 
 int ui_delete_profile(void*, const HailstoneArgs* args, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) return result(out, false);
     const auto* name = string_argument(args, 0);
     if (!storage_ready || store.file.empty() || !name || !store.data.profiles.erase(name)) return result(out, false);
     changed(false);
@@ -534,6 +566,10 @@ int ui_delete_profile(void*, const HailstoneArgs* args, HailstoneOut* out) {
 }
 
 int ui_view_flags(void*, const HailstoneArgs*, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) {
+        put(out, nullptr, HAILSTONE_INT, 0);
+        return 1;
+    }
     const auto& settings = store.data.settings;
     const bool personal = !stopped && storage_ready && !store.file.empty() &&
                           settings.boolean("enabled") && settings.boolean("personal_bar");
@@ -542,6 +578,7 @@ int ui_view_flags(void*, const HailstoneArgs*, HailstoneOut* out) {
 }
 
 int ui_personal(void*, const HailstoneArgs*, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) return 0;
     const auto& player = gameplay.player();
     if (!player.in_zone || !storage_ready) return 0;
     host->out_begin_table(host->host, out);
@@ -559,6 +596,7 @@ int ui_personal(void*, const HailstoneArgs*, HailstoneOut* out) {
 }
 
 int ui_set_setting(void*, const HailstoneArgs* args, HailstoneOut* out) {
+    if (client_mode != ClientMode::Legacy) return result(out, false);
     const auto* key = string_argument(args, 0);
     HailstoneValue value{};
     if (!key || !host->arg(host->host, args, 1, &value) || value.kind != HAILSTONE_BOOL ||
@@ -588,29 +626,52 @@ void refresh_ui() {
     }
     if (HAILSTONE_HOST_HAS(host, add_option))
         host->add_option(host->host, "enabled", "Enable Crest nameplates", 0, 1,
-                         [](void*) -> int { return store.data.settings.boolean("enabled") && !stopped; },
+                         [](void*) -> int {
+                             return client_mode == ClientMode::Legacy && store.data.settings.boolean("enabled") && !stopped;
+                         },
                          [](void*, int value) { set_enabled(value != 0); }, nullptr);
     if (HAILSTONE_HOST_HAS(host, add_menu)) host->add_menu(host->host, "Crest", "/crest");
     ui_registered = true;
 }
 
-} // namespace
-
-HAILSTONE_API void InitializePlugin() {
+bool activate_legacy_client() {
+    if (has_native_world_capability()) return false;
+    if (client_mode == ClientMode::Legacy) return true;
+    if (HAILSTONE_HOST_HAS(host, parse)) {
+        if (HAILSTONE_HOST_HAS(host, caps) && !(host->caps(host->host) & HAILSTONE_CAP_READ)) return false;
+        std::array<char, 16> value{};
+        const int size = host->parse(host->host, "${Hailstone.NativeNameplateManager}", value.data(), value.size());
+        if (size < 0) return false;
+        if (size == 4 && std::string_view(value.data(), 4) == "TRUE") {
+            yield_to_native_manager();
+            return false;
+        }
+    }
+    client_mode = ClientMode::Legacy;
     // A surviving UI cache must also be invalidated when this library is replaced.
     scope_revision = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         Clock::now().time_since_epoch()).count());
     if (!nameplate_api_available() && HAILSTONE_HOST_HAS(host, log))
         host->log(host->host, 2, "Crest requires a Hailstone build with the merged native nameplate SDK.");
+    if (HAILSTONE_HOST_HAS(host, add_command)) AddCommand("/crest", command, nullptr);
+    return true;
+}
+
+} // namespace
+
+HAILSTONE_API void InitializePlugin() {
+    if (!activate_legacy_client()) return;
     refresh_character(Clock::now());
     refresh_registration();
-    if (HAILSTONE_HOST_HAS(host, add_command)) AddCommand("/crest", command, nullptr);
     refresh_ui();
 }
 
 HAILSTONE_API void ShutdownPlugin() {
     if (registered && HAILSTONE_HOST_HAS(host, nameplate_unregister)) host->nameplate_unregister(host->host);
-    if (store.changed && !store.save() && HAILSTONE_HOST_HAS(host, log)) host->log(host->host, 2, store.error.c_str());
+    if (client_mode == ClientMode::Legacy && store.changed && !store.save() && HAILSTONE_HOST_HAS(host, log))
+        host->log(host->host, 2, store.error.c_str());
+    client_mode = ClientMode::Pending;
+    world_capabilities_checked = false;
     registered = packets_allowed = settings_open = ui_registered = stopped = false;
     store.open({});
     next_character_poll = {};
@@ -622,6 +683,7 @@ HAILSTONE_API void ShutdownPlugin() {
 }
 
 HAILSTONE_API void OnPulse() {
+    if (!activate_legacy_client()) return;
     const auto now = Clock::now();
     refresh_character(now);
     refresh_registration();
@@ -635,14 +697,18 @@ HAILSTONE_API void OnPulse() {
     sync_indicator_scope();
 }
 
-HAILSTONE_API void OnBeginZone() { reset_world(); }
+HAILSTONE_API void OnBeginZone() {
+    if (client_mode == ClientMode::Legacy) reset_world();
+}
 HAILSTONE_API void SetGameState(int state) {
-    if (state != GAMESTATE_INGAME) {
+    if (client_mode == ClientMode::Legacy && state != GAMESTATE_INGAME) {
         reset_indicators();
         level_updates.clear();
     }
 }
-HAILSTONE_API void OnRemoveSpawn(std::uint32_t id) { forget_actor(id); }
+HAILSTONE_API void OnRemoveSpawn(std::uint32_t id) {
+    if (client_mode == ClientMode::Legacy) forget_actor(id);
+}
 HAILSTONE_API int OnPacket(int stream, int direction, HailstonePacket* packet) {
     if (!packets_allowed || stream != HAILSTONE_STREAM_ZONE || direction != HAILSTONE_IN || !packet || !packet->data) return 0;
     const auto bytes = std::as_bytes(std::span{packet->data, packet->size});

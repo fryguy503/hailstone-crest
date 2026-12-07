@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = 'crest'
-VERSION = '0.3.2'
+VERSION = '0.3.3'
 MIN_CLIENT = '0.7.2-beta'
 CAPS = 'read,commands,ui,extend,packets'
 REQUIRED_TLOS = 'none'

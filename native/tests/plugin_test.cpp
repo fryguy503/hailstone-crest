@@ -60,6 +60,9 @@ struct FakeHost {
     unsigned measurements = 0;
     unsigned warnings = 0;
     unsigned option_registrations = 0, menu_registrations = 0;
+    unsigned native_queries = 0, storage_reads = 0;
+    std::string_view native_answer;
+    std::uint32_t world_flags = 0;
     HailstoneOptionGetFn option_get = nullptr;
     HailstoneOptionSetFn option_set = nullptr;
     std::uint32_t caps = HAILSTONE_CAP_READ | HAILSTONE_CAP_UI | HAILSTONE_CAP_EXTEND |
@@ -201,6 +204,93 @@ struct FakeHost {
         require(measurements >= labels.size(), "submitted labels used the host font metrics");
     }
 };
+
+void provide_compatibility_checks(FakeHost& fake) {
+    fake.api.parse = [](void* data, const char* expression, char* out, std::size_t capacity) {
+        auto& self = *static_cast<FakeHost*>(data);
+        require(std::string_view(expression) == "${Hailstone.NativeNameplateManager}",
+                "Crest detects the capability, not the client release string");
+        require(capacity > self.native_answer.size(), "compatibility probe result fits");
+        ++self.native_queries;
+        std::memcpy(out, self.native_answer.data(), self.native_answer.size());
+        out[self.native_answer.size()] = '\0';
+        return static_cast<int>(self.native_answer.size());
+    };
+    fake.api.world_capabilities = [](void* data) { return static_cast<FakeHost*>(data)->world_flags; };
+    fake.api.character_config_dir = [](void* data, char*, std::size_t) {
+        ++static_cast<FakeHost*>(data)->storage_reads;
+        return 0;
+    };
+    fake.api.get_player = [](void*, HailstonePlayer* player) {
+        player->in_zone = 1;
+        player->game_state = GAMESTATE_INGAME;
+        std::memcpy(player->name, "Test", sizeof("Test"));
+        return 1;
+    };
+    fake.api.remove_command = [](void* data, const char* command_name) {
+        auto& self = *static_cast<FakeHost*>(data);
+        require(std::string_view(command_name) == "/crest", "retire only the Crest command");
+        self.command = nullptr;
+    };
+}
+
+void compatibility_yields_without_touching_settings() {
+    for (const bool defer_read : {false, true}) {
+        FakeHost fake;
+        provide_compatibility_checks(fake);
+        fake.native_answer = "TRUE";
+        if (defer_read) fake.caps &= ~HAILSTONE_CAP_READ;
+        hailstone_plugin_set_host(&fake.api);
+        InitializePlugin();
+        if (defer_read) {
+            OnPulse();
+            require(fake.native_queries == 0, "wait for read access before expanding a macro");
+            fake.caps |= HAILSTONE_CAP_READ;
+        }
+        OnPulse();
+        OnPulse();
+        OnBeginZone();
+        SetGameState(0);
+        ShutdownPlugin();
+        require(fake.native_queries == 1, "native presence is checked once");
+        require(fake.registrations == 0 && fake.unregistrations == 0 && !fake.provider && !fake.command,
+                "a native client never registers Crest's renderer or command");
+        require(fake.ui_functions.empty() && fake.option_registrations == 0 && fake.menu_registrations == 0,
+                "a native client never registers duplicate Crest controls");
+        require(fake.storage_reads == 0, "yield before reading or changing Crest's character store");
+    }
+    hailstone_plugin_set_host(nullptr);
+}
+
+void compatibility_accounts_for_a_suppressed_tlo() {
+    FakeHost modern;
+    provide_compatibility_checks(modern);
+    modern.native_answer = "NULL";
+    modern.world_flags = 128u;
+    hailstone_plugin_set_host(&modern.api);
+    InitializePlugin();
+    OnPulse();
+    ShutdownPlugin();
+    require(modern.native_queries == 0 && modern.registrations == 0 && !modern.command,
+            "the world bit also yields when a server suppresses the Hailstone macro");
+    require(modern.storage_reads == 0, "the world capability handoff keeps the old store untouched");
+
+    FakeHost old;
+    provide_compatibility_checks(old);
+    old.native_answer = "NULL";
+    hailstone_plugin_set_host(&old.api);
+    InitializePlugin();
+    require(old.registrations == 1 && old.command && old.option_get(nullptr),
+            "an older client without the presence checks' positive result keeps Crest");
+    old.world_flags = 128u;
+    OnPulse();
+    require(old.unregistrations == 1 && !old.provider && !old.command && !old.option_get(nullptr),
+            "a world capability reported later retires the prior renderer and controls");
+    OnPulse();
+    ShutdownPlugin();
+    require(old.registrations == 1 && old.unregistrations == 1, "a handoff is permanent for the loaded client");
+    hailstone_plugin_set_host(nullptr);
+}
 
 void older_host_is_safe() {
     for (const auto host_size : {offsetof(PluginHostApi, nameplate_register),
@@ -750,6 +840,8 @@ void unicode_host_paths_import_and_save() {
 int main() {
     try {
         require(hailstone_plugin_abi() == HAILSTONE_PLUGIN_ABI, "plugin reports its public SDK ABI");
+        compatibility_yields_without_touching_settings();
+        compatibility_accounts_for_a_suppressed_tlo();
         older_host_is_safe();
         extended_candidate_stride();
         captions_track_host();

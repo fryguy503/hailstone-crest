@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.3
+
+- Stay inactive on Hailstone builds with the native Nameplate Manager. Older clients can still use Crest.
+- Leave saved Crest layouts, profiles, and name rules available for the native manager to import.
+
 ## 0.3.2
 
 - Corrected the minimum client version to Hailstone 0.7.2-beta.

@@ -1,5 +1,8 @@
 -- SPDX-License-Identifier: MIT
 local mq=require('mq')
+local ok, native_manager=pcall(function() return mq.TLO.Hailstone.NativeNameplateManager() end)
+if ok and native_manager==true then return end
+
 local hs=require('hailstone')
 local ui=require('ImGui')
 local C=require('crest.config')

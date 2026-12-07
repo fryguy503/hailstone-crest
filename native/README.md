@@ -10,6 +10,8 @@ Crest draws configurable world nameplates with themes, per-unit styling, health 
 
 Type `/crest` in game to open the full configuration window in Modern or Gamepad. It includes **Settings**, **Unit types**, **Name rules**, **Profiles**, and **Preview & status**. The Plugins menu has a **Crest** shortcut, and **Options → Plugins** has an **Enable Crest nameplates** toggle.
 
+Crest 0.3.3 stays inactive when the client reports its built-in Nameplate Manager, even when custom nameplates are off. Use **EQ → UI Managers → Nameplate Manager** in Modern. Crest leaves its character files available for the client to import. On older clients where the manager is absent, Crest continues to provide these controls.
+
 Changes save per character. On first use for a character, Crest imports recognized saved settings and named profiles from the matching Lua Crest file if one exists. The existing `CREST1` text format works for profile import and export.
 
 Use Hailstone's `/shownames` (or `/show`) to change player captions immediately. Modes 2, 3, 4, and 6 show surnames. Modes 4 through 6 show titles and suffixes. With Hailstone 0.7.3-beta or later, modes 3 and 4 can also show guild tags. `/show off` hides player plates. The Crest short-names setting applies to NPCs and corpses.
