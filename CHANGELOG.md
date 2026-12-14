@@ -2,7 +2,7 @@
 
 ## 0.3.3
 
-- Hailstone now asks whether to remove Crest on clients with the built-in Nameplate Manager. Removing the add-on leaves your saved settings available for import.
+- The Crest removal request now targets Hailstone 0.7.4 and later on builds that support the prompt. Removing the add-on leaves your saved settings available for import.
 - Stay inactive on Hailstone builds with the native Nameplate Manager. Older clients can still use Crest.
 - Leave saved Crest layouts, profiles, and name rules available for the native manager to import.
 
