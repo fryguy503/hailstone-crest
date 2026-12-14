@@ -1,8 +1,10 @@
 # Hailstone Crest
 
-Crest is a compiled nameplate add-on for Hailstone 0.7.2-beta or later on Windows x64, Linux x64, and Apple Silicon macOS. In **Add-ons** on Hailstone's login screen, enter `fryguy503/hailstone-crest`. Type `/crest` in game to open the configuration window. The [native install guide](native/README.md) explains how to carry over your Lua settings.
+Crest is now built into Hailstone. In Modern, open **EQ → UI Managers → Nameplate Manager** to configure your nameplates.
 
-Crest 0.3.3 stays inactive on Hailstone builds with the built-in Nameplate Manager. Use **EQ → UI Managers → Nameplate Manager** in Modern. Your Crest files stay available for the client to import.
+If you installed Crest through **Add-ons**, choose **Review add-ons** at login or open **Add-ons → My add-ons**. Select **Remove** and confirm to uninstall Crest, or choose **Keep add-on** to keep it without another reminder for this reason. Your saved Crest settings stay available for the built-in manager to import.
+
+Crest 0.3.3 stays inactive when the built-in manager is available. On older clients with Crest already installed, type `/crest` to open its settings. The rest of this guide describes the standalone add-on.
 
 The archived Lua release is available as `v0.3.0-preview.4` for Hailstone builds that support it.
 
