@@ -4,13 +4,15 @@ Crest draws configurable world nameplates with themes, per-unit styling, health 
 
 ## Install or switch from Lua Crest
 
-1. Start Hailstone 0.7.2-beta or later on Windows x64, Linux x64, or Apple Silicon macOS.
+The current release asks players to remove Crest. These instructions describe older standalone installations.
+
+1. Start Hailstone 0.7.4 or later on Windows x64, Linux x64, or Apple Silicon macOS.
 2. At the login screen, open **Add-ons → My add-ons** and remove the Lua `crest` entry if installed. Hailstone requires this one-time step to switch from a script to a compiled plugin. If you used the earlier `crest-native` preview, unload it so Crest has the nameplate canvas to itself.
 3. In **Add-ons**, enter `fryguy503/hailstone-crest` and install Crest. Hailstone selects the package for your platform and installs `crest.dll`, `crest.so`, or `crest.dylib`. Use Hailstone's plugin controls if the server requires consent or manual loading.
 
 Type `/crest` in game to open the full configuration window in Modern or Gamepad. It includes **Settings**, **Unit types**, **Name rules**, **Profiles**, and **Preview & status**. The Plugins menu has a **Crest** shortcut, and **Options → Plugins** has an **Enable Crest nameplates** toggle.
 
-Crest 0.3.3 stays inactive when the client reports its built-in Nameplate Manager, even when custom nameplates are off. Use **EQ → UI Managers → Nameplate Manager** in Modern. Crest leaves its character files available for the client to import. On older clients where the manager is absent, Crest continues to provide these controls.
+Crest 0.3.4 stays inactive when the client reports its built-in Nameplate Manager, even when custom nameplates are off. Use **EQ → UI Managers → Nameplate Manager** in Modern. Crest leaves its character files available for the client to import. On older clients where the manager is absent, Crest continues to provide these controls.
 
 Changes save per character. On first use for a character, Crest imports recognized saved settings and named profiles from the matching Lua Crest file if one exists. The existing `CREST1` text format works for profile import and export.
 

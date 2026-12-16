@@ -13,8 +13,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = 'crest'
-VERSION = '0.3.3'
-MIN_CLIENT = '0.7.2-beta'
+VERSION = '0.3.4'
+MIN_CLIENT = '0.7.4'
+REMOVAL_REASON = 'Crest is now built into Hailstone. Use EQ → UI Managers → Nameplate Manager.'
 CAPS = 'read,commands,ui,extend,packets'
 REQUIRED_TLOS = 'none'
 SUGGESTED_TLOS = 'Me,Group,Spawn,Spell'
@@ -76,7 +77,7 @@ def archive_name(platform):
 def verify_packages(out, payloads):
     fields = {
         'hailstone-addon 1', f'name {NAME}', 'kind plugin', f'version {VERSION}',
-        f'min_client {MIN_CLIENT}', f'author {AUTHOR}', f'description {DESCRIPTION}', f'caps {CAPS}',
+        f'min_client {MIN_CLIENT}', f'removal_reason {REMOVAL_REASON}', f'author {AUTHOR}', f'description {DESCRIPTION}', f'caps {CAPS}',
         f'required_tlos {REQUIRED_TLOS}', f'suggested_tlos {SUGGESTED_TLOS}',
     }
     digests = {}
@@ -134,7 +135,7 @@ def package(client_source, builds, out):
         staging = Path(staging_directory)
         assets = staging / 'assets'
         command = [sys.executable, str(packager), '--name', NAME, '--kind', 'plugin', '--version', VERSION,
-                   '--min-client', MIN_CLIENT, '--caps', CAPS, '--author', AUTHOR, '--description', DESCRIPTION,
+                   '--min-client', MIN_CLIENT, '--removal-reason', REMOVAL_REASON, '--caps', CAPS, '--author', AUTHOR, '--description', DESCRIPTION,
                    '--required-tlos', REQUIRED_TLOS, '--suggested-tlos', SUGGESTED_TLOS,
                    '--out', str(assets)]
         for platform, payload in payloads.items():

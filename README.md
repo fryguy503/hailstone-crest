@@ -4,7 +4,7 @@ Crest is now built into Hailstone. In Modern, open **EQ → UI Managers → Name
 
 If you installed Crest through **Add-ons**, choose **Review add-ons** at login or open **Add-ons → My add-ons**. Select **Remove** and confirm to uninstall Crest, or choose **Keep add-on** to keep it without another reminder for this reason. Your saved Crest settings stay available for the built-in manager to import.
 
-Crest 0.3.3 stays inactive when the built-in manager is available. On older clients with Crest already installed, type `/crest` to open its settings. The rest of this guide describes the standalone add-on.
+Crest 0.3.4 stays inactive when the built-in manager is available. On older clients with Crest already installed, type `/crest` to open its settings. The rest of this guide describes the standalone add-on.
 
 The archived Lua release is available as `v0.3.0-preview.4` for Hailstone builds that support it.
 

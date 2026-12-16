@@ -31,7 +31,10 @@ local settings_changed = false
 local notice = ""
 
 local function bind_bridge()
-    local plugin = hs.Plugin("crest")
+    local plugins = hs.UI and hs.UI.plugins
+    local get = plugins and plugins.Get or hs.Plugin
+    if type(get) ~= "function" then return end
+    local plugin = get("crest")
     if not plugin then return end
     crest = {
         view_flags = plugin.view_flags,

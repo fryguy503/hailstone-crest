@@ -120,6 +120,10 @@ local function fixture(legacy)
             end
         end})
     end}}, {__index = _G})
+    if not legacy then
+        env.hs.UI = {plugins = {Get = env.hs.Plugin}}
+        env.hs.Plugin = function() error("The catalog owns missing providers too") end
+    end
     env.dofile = function(path) return assert(loadfile(path, 't', env))() end
     env.dofile('native/ui/crest.lua')
     function f:frame(delta)

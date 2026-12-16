@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.4
+
+- Use the Hailstone UI plugin catalog for the standalone panel where available.
+- Keep the built-in Nameplate Manager handoff and the existing removal request in newly built packages.
+
 ## 0.3.3
 
 - The Crest removal request now targets Hailstone 0.7.4 and later on builds that support the prompt. Removing the add-on leaves your saved settings available for import.
